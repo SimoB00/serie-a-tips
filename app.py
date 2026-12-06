@@ -242,10 +242,11 @@ def scarica_prossime_partite(giorni_indietro=7, giorni_avanti=14):
     partite.sort(key=lambda x: x['Data_dt'])
     return partite
 
-def valuta_tip_su_match(tip_str, gc, gt, hs, ast_shots, hst, ast_ot, hc_ang, ac_ang, sq_casa, sq_trasf):
+def valuta_tip_su_match(tip_str, gc, gt, hs, ast_shots, hst, ast_ot, hc_ang, ac_ang, hc_amm, ac_amm, sq_casa, sq_trasf):
     """Verifica se un singolo tip testuale è andato a segno dato il risultato reale."""
     tot_gol = gc + gt
     tot_ang = (hc_ang + ac_ang) if (hc_ang is not None and ac_ang is not None and not np.isnan(hc_ang) and not np.isnan(ac_ang)) else np.nan
+    tot_amm = (hc_amm + ac_amm) if (hc_amm is not None and ac_amm is not None and not np.isnan(hc_amm) and not np.isnan(ac_amm)) else np.nan
     if tip_str.startswith("1 "):
         return gc > gt
     if tip_str.startswith("2 "):
@@ -260,6 +261,18 @@ def valuta_tip_su_match(tip_str, gc, gt, hs, ast_shots, hst, ast_ot, hc_ang, ac_
         return tot_gol < 2.5
     if tip_str.startswith("GG "):
         return (gc > 0) and (gt > 0)
+    if tip_str.startswith("Over ") and "Ammonizioni" in tip_str:
+        try:
+            soglia = float(tip_str.split("Over ")[1].split(" Ammonizioni")[0])
+            return None if np.isnan(tot_amm) else bool(tot_amm > soglia)
+        except Exception:
+            return None
+    if tip_str.startswith("Under ") and "Ammonizioni" in tip_str:
+        try:
+            soglia = float(tip_str.split("Under ")[1].split(" Ammonizioni")[0])
+            return None if np.isnan(tot_amm) else bool(tot_amm < soglia)
+        except Exception:
+            return None
     if "Angoli" in tip_str and "Ov " in tip_str:
         try:
             soglia = float(tip_str.split("Ov ")[1].split(" Angoli")[0])
@@ -310,7 +323,6 @@ def calcola_backtest_stagione(df_storico_json, stagione_target, lambda_val, max_
 
     valid_full = df_s.dropna(subset=['Gol_Casa', 'Gol_Trasferta']).reset_index(drop=True)
 
-    # Aggiungi eventuali partite concluse recenti (es. primi giorni di dicembre) non ancora presenti nello storico CSV
     if partite_giocate_recenti_json:
         try:
             df_rec = pd.read_json(io.StringIO(partite_giocate_recenti_json))
@@ -338,7 +350,9 @@ def calcola_backtest_stagione(df_storico_json, stagione_target, lambda_val, max_
                             'Tiri_In_Porta_Casa': np.nan,
                             'Tiri_In_Porta_Trasferta': np.nan,
                             'Angoli_Casa': np.nan,
-                            'Angoli_Trasferta': np.nan
+                            'Angoli_Trasferta': np.nan,
+                            'Ammonizioni_Casa': np.nan,
+                            'Ammonizioni_Trasferta': np.nan
                         })
                 if nuove_righe:
                     valid_full = pd.concat([valid_full, pd.DataFrame(nuove_righe)], ignore_index=True)
@@ -377,10 +391,12 @@ def calcola_backtest_stagione(df_storico_json, stagione_target, lambda_val, max_
         ast_ot = float(row['Tiri_In_Porta_Trasferta']) if pd.notna(row.get('Tiri_In_Porta_Trasferta')) else np.nan
         hc_ang = float(row['Angoli_Casa']) if pd.notna(row.get('Angoli_Casa')) else np.nan
         ac_ang = float(row['Angoli_Trasferta']) if pd.notna(row.get('Angoli_Trasferta')) else np.nan
+        hc_amm = float(row['Ammonizioni_Casa']) if pd.notna(row.get('Ammonizioni_Casa')) else np.nan
+        ac_amm = float(row['Ammonizioni_Trasferta']) if pd.notna(row.get('Ammonizioni_Trasferta')) else np.nan
 
         valutazioni = []
         for t in res_m['tips']:
-            esito_t = valuta_tip_su_match(t, gc, gt, hs, as_shots, hst, ast_ot, hc_ang, ac_ang, sq_c, sq_t)
+            esito_t = valuta_tip_su_match(t, gc, gt, hs, as_shots, hst, ast_ot, hc_ang, ac_ang, hc_amm, ac_amm, sq_c, sq_t)
             if esito_t is True:
                 tot_tip += 1
                 tip_presi += 1
@@ -415,10 +431,13 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
     def calcola_atteso(col_casa, col_trasf):
         if col_casa not in df_tiri.columns or col_trasf not in df_tiri.columns:
             return 0.0, 0.0
-        m_c = media_pesata(df_tiri[col_casa].values, df_tiri['Peso'].values)
-        m_t = media_pesata(df_tiri[col_trasf].values, df_tiri['Peso'].values)
-        c_rows = df_tiri[df_tiri['Squadra_Casa'] == sq_casa]
-        t_rows = df_tiri[df_tiri['Squadra_Trasferta'] == sq_trasf]
+        sub = df_tiri.dropna(subset=[col_casa, col_trasf])
+        if sub.empty:
+            return 0.0, 0.0
+        m_c = media_pesata(sub[col_casa].values, sub['Peso'].values)
+        m_t = media_pesata(sub[col_trasf].values, sub['Peso'].values)
+        c_rows = sub[sub['Squadra_Casa'] == sq_casa]
+        t_rows = sub[sub['Squadra_Trasferta'] == sq_trasf]
         if len(c_rows) == 0 or len(t_rows) == 0 or m_c == 0 or m_t == 0:
             return m_c, m_t
         att_c = media_pesata(c_rows[col_casa].values, c_rows['Peso'].values) / m_c
@@ -431,6 +450,7 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
     tiri_c, tiri_t = calcola_atteso('Tiri_Totali_Casa', 'Tiri_Totali_Trasferta')
     porta_c, porta_t = calcola_atteso('Tiri_In_Porta_Casa', 'Tiri_In_Porta_Trasferta')
     angoli_c, angoli_t = calcola_atteso('Angoli_Casa', 'Angoli_Trasferta')
+    amm_c, amm_t = calcola_atteso('Ammonizioni_Casa', 'Ammonizioni_Trasferta')
 
     p1, px, p2, p_over25, p_gg = 0.0, 0.0, 0.0, 0.0, 0.0
     risultati_esatti = []
@@ -456,6 +476,14 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
     p_over105_ang = (1.0 - poisson.cdf(10, angoli_tot)) * 100.0 if angoli_tot > 0 else 0.0
     p_under85_ang = poisson.cdf(8, angoli_tot) * 100.0 if angoli_tot > 0 else 0.0
     p_under95_ang = poisson.cdf(9, angoli_tot) * 100.0 if angoli_tot > 0 else 0.0
+
+    # Calcolo probabilità Ammonizioni (distribuzione di Poisson sulle ammonizioni attese)
+    amm_tot = amm_c + amm_t
+    p_over35_amm = (1.0 - poisson.cdf(3, amm_tot)) * 100.0 if amm_tot > 0 else 0.0
+    p_over45_amm = (1.0 - poisson.cdf(4, amm_tot)) * 100.0 if amm_tot > 0 else 0.0
+    p_over55_amm = (1.0 - poisson.cdf(5, amm_tot)) * 100.0 if amm_tot > 0 else 0.0
+    p_under35_amm = poisson.cdf(3, amm_tot) * 100.0 if amm_tot > 0 else 0.0
+    p_under45_amm = poisson.cdf(4, amm_tot) * 100.0 if amm_tot > 0 else 0.0
 
     tips = []
     if p1 >= 55: tips.append(f"1 ({p1:.0f}%)")
@@ -488,6 +516,17 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
         if p_t_ov45 >= 58:
             tips.append(f"{sq_trasf} Ov 4.5 Angoli ({p_t_ov45:.0f}%)")
 
+    # Tip Ammonizioni Totali (solo con segnali netti su dati storici reali)
+    if amm_tot > 0:
+        if p_over55_amm >= 55:
+            tips.append(f"Over 5.5 Ammonizioni ({p_over55_amm:.0f}%, attese {amm_tot:.1f})")
+        elif p_over45_amm >= 62:
+            tips.append(f"Over 4.5 Ammonizioni ({p_over45_amm:.0f}%, attese {amm_tot:.1f})")
+        elif p_under35_amm >= 55:
+            tips.append(f"Under 3.5 Ammonizioni ({p_under35_amm:.0f}%, attese {amm_tot:.1f})")
+        elif p_under45_amm >= 65:
+            tips.append(f"Under 4.5 Ammonizioni ({p_under45_amm:.0f}%, attese {amm_tot:.1f})")
+
     if tiri_c >= 14.5: tips.append(f"{sq_casa} Ov {np.floor(tiri_c - 1.5):.1f} Tiri")
     if tiri_t >= 13.5: tips.append(f"{sq_trasf} Ov {np.floor(tiri_t - 1.5):.1f} Tiri")
     if porta_c >= 5.0: tips.append(f"{sq_casa} Ov {np.floor(porta_c - 1.0):.1f} Tiri Porta")
@@ -506,6 +545,13 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
         'p_over105_ang': p_over105_ang,
         'p_under85_ang': p_under85_ang,
         'p_under95_ang': p_under95_ang,
+        'amm_c': amm_c, 'amm_t': amm_t,
+        'amm_tot': amm_tot,
+        'p_over35_amm': p_over35_amm,
+        'p_over45_amm': p_over45_amm,
+        'p_over55_amm': p_over55_amm,
+        'p_under35_amm': p_under35_amm,
+        'p_under45_amm': p_under45_amm,
         'p1': p1, 'px': px, 'p2': p2,
         'p_over25': p_over25, 'p_gg': p_gg,
         'risultati_esatti': risultati_esatti,
@@ -592,6 +638,7 @@ with sezione_prossime:
                 "Gol/Gol": f"{res['p_gg']:.1f}%",
                 "Tiri Attesi": f"{res['tiri_c']:.1f} - {res['tiri_t']:.1f}",
                 "Tiri Porta": f"{res['porta_c']:.1f} - {res['porta_t']:.1f}",
+                "Amm. Attese": f"{res['amm_c']:.1f} - {res['amm_t']:.1f}",
                 "Tip Consigliati": " | ".join(res['tips'])
             })
         df_prossime = pd.DataFrame(righe_tab)
@@ -633,6 +680,7 @@ with sezione_singola:
     tiri_c, tiri_t = res['tiri_c'], res['tiri_t']
     porta_c, porta_t = res['porta_c'], res['porta_t']
     angoli_c, angoli_t = res['angoli_c'], res['angoli_t']
+    amm_c, amm_t = res['amm_c'], res['amm_t']
     risultati_esatti = res['risultati_esatti']
 
     st.divider()
@@ -666,9 +714,9 @@ with sezione_singola:
 
     with col_g1:
         st.subheader("📈 Confronto Statistiche Attese")
-        categorie = ["Calci d'Angolo", 'Tiri in Porta', 'Tiri Totali', 'Gol Attesi (xG)']
-        val_casa = [round(angoli_c, 1), round(porta_c, 1), round(tiri_c, 1), round(gol_c, 2)]
-        val_trasf = [round(angoli_t, 1), round(porta_t, 1), round(tiri_t, 1), round(gol_t, 2)]
+        categorie = ["Ammonizioni", "Calci d'Angolo", 'Tiri in Porta', 'Tiri Totali', 'Gol Attesi (xG)']
+        val_casa = [round(amm_c, 1), round(angoli_c, 1), round(porta_c, 1), round(tiri_c, 1), round(gol_c, 2)]
+        val_trasf = [round(amm_t, 1), round(angoli_t, 1), round(porta_t, 1), round(tiri_t, 1), round(gol_t, 2)]
 
         fig_comp = go.Figure()
         fig_comp.add_trace(go.Bar(
@@ -683,7 +731,7 @@ with sezione_singola:
         fig_comp.update_layout(
             barmode='relative',
             xaxis=dict(range=[-max_val, max_val], showticklabels=False, zeroline=True, zerolinecolor='#555'),
-            height=320,
+            height=340,
             margin=dict(l=10, r=10, t=30, b=10),
             paper_bgcolor='rgba(0,0,0,0)',
             plot_bgcolor='rgba(0,0,0,0)',
@@ -694,10 +742,10 @@ with sezione_singola:
     with col_g2:
         st.subheader("📋 Riepilogo Numerico")
         df_riepilogo = pd.DataFrame({
-            "Statistica": ["Gol Attesi", "Tiri Totali", "Tiri in Porta", "Calci d'Angolo"],
-            sq_casa: [f"{gol_c:.2f}", f"{tiri_c:.1f}", f"{porta_c:.1f}", f"{angoli_c:.1f}"],
-            sq_trasf: [f"{gol_t:.2f}", f"{tiri_t:.1f}", f"{porta_t:.1f}", f"{angoli_t:.1f}"],
-            "Somma": [f"{gol_c+gol_t:.2f}", f"{tiri_c+tiri_t:.1f}", f"{porta_c+porta_t:.1f}", f"{angoli_c+angoli_t:.1f}"]
+            "Statistica": ["Gol Attesi", "Tiri Totali", "Tiri in Porta", "Calci d'Angolo", "Ammonizioni"],
+            sq_casa: [f"{gol_c:.2f}", f"{tiri_c:.1f}", f"{porta_c:.1f}", f"{angoli_c:.1f}", f"{amm_c:.1f}"],
+            sq_trasf: [f"{gol_t:.2f}", f"{tiri_t:.1f}", f"{porta_t:.1f}", f"{angoli_t:.1f}", f"{amm_t:.1f}"],
+            "Somma": [f"{gol_c+gol_t:.2f}", f"{tiri_c+tiri_t:.1f}", f"{porta_c+porta_t:.1f}", f"{angoli_c+angoli_t:.1f}", f"{amm_c+amm_t:.1f}"]
         })
         st.dataframe(df_riepilogo, hide_index=True, use_container_width=True)
         st.info(f"**Top 3 Risultati Esatti:** {risultati_esatti[0][0]} ({risultati_esatti[0][1]*100:.1f}%), {risultati_esatti[1][0]} ({risultati_esatti[1][1]*100:.1f}%), {risultati_esatti[2][0]} ({risultati_esatti[2][1]*100:.1f}%)")
@@ -705,7 +753,7 @@ with sezione_singola:
     st.divider()
 
     tab1, tab2, tab3 = st.tabs(["⚔️ Ultimi Scontri Diretti", f"🏠 Ultime 5 in Casa ({sq_casa})", f"✈️ Ultime 5 in Trasferta ({sq_trasf})"])
-    cols_view = ['Stagione', 'Data', 'Squadra_Casa', 'Gol_Casa', 'Gol_Trasferta', 'Squadra_Trasferta', 'Tiri_Totali_Casa', 'Tiri_Totali_Trasferta', 'Tiri_In_Porta_Casa', 'Tiri_In_Porta_Trasferta']
+    cols_view = ['Stagione', 'Data', 'Squadra_Casa', 'Gol_Casa', 'Gol_Trasferta', 'Squadra_Trasferta', 'Tiri_Totali_Casa', 'Tiri_Totali_Trasferta', 'Tiri_In_Porta_Casa', 'Tiri_In_Porta_Trasferta', 'Ammonizioni_Casa', 'Ammonizioni_Trasferta']
 
     with tab1:
         h2h = df_all[((df_all['Squadra_Casa'] == sq_casa) & (df_all['Squadra_Trasferta'] == sq_trasf)) |
@@ -736,7 +784,8 @@ with sezione_verifica:
 
     cols_backtest = ['Stagione', 'Data', 'Data_dt', 'Squadra_Casa', 'Squadra_Trasferta',
                      'Gol_Casa', 'Gol_Trasferta', 'Tiri_Totali_Casa', 'Tiri_Totali_Trasferta',
-                     'Tiri_In_Porta_Casa', 'Tiri_In_Porta_Trasferta', 'Angoli_Casa', 'Angoli_Trasferta']
+                     'Tiri_In_Porta_Casa', 'Tiri_In_Porta_Trasferta', 'Angoli_Casa', 'Angoli_Trasferta',
+                     'Ammonizioni_Casa', 'Ammonizioni_Trasferta']
     cols_presenti = [c for c in cols_backtest if c in df_all.columns]
     df_json_cache = df_all[cols_presenti].to_json()
 
