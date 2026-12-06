@@ -54,7 +54,6 @@ COL_MAP = {
     'HR': 'Espulsioni_Casa', 'AR': 'Espulsioni_Trasferta'
 }
 
-# Mappatura nomi squadre da feed esterni al formato storico Football-Data
 TEAM_NAME_MAP = {
     "Internazionale": "Inter",
     "Inter Milan": "Inter",
@@ -101,7 +100,6 @@ def normalizza_squadra(nome):
     nome = str(nome).strip()
     if nome in TEAM_NAME_MAP:
         return TEAM_NAME_MAP[nome]
-    # Pulizia generica suffissi/prefissi comuni
     for k, v in TEAM_NAME_MAP.items():
         if k.lower() == nome.lower():
             return v
@@ -142,50 +140,61 @@ def aggiorna_stagione_corrente():
     st.cache_data.clear()
     return len(df_new), nome_stagione
 
+def _estrai_eventi_espn(data_json):
+    partite = []
+    for ev in data_json.get('events', []):
+        status_state = ev.get('status', {}).get('type', {}).get('state', '')
+        if status_state in ['pre', 'in']:
+            dt_str = ev.get('date', '')
+            try:
+                dt_utc = datetime.fromisoformat(dt_str.replace('Z', '+00:00'))
+                dt_it = dt_utc + timedelta(hours=1)
+                data_fmt = dt_it.strftime('%d/%m/%Y')
+                ora_fmt = dt_it.strftime('%H:%M')
+            except Exception:
+                dt_utc = datetime.now(timezone.utc)
+                data_fmt, ora_fmt = dt_str[:10], ""
+            comps = ev.get('competitions', [{}])[0].get('competitors', [])
+            home_raw, away_raw = "", ""
+            for c in comps:
+                if c.get('homeAway') == 'home':
+                    home_raw = c.get('team', {}).get('displayName', '')
+                elif c.get('homeAway') == 'away':
+                    away_raw = c.get('team', {}).get('displayName', '')
+            if home_raw and away_raw:
+                partite.append({
+                    'Data_dt': dt_utc,
+                    'Data': data_fmt,
+                    'Ora': ora_fmt,
+                    'Casa': normalizza_squadra(home_raw),
+                    'Trasferta': normalizza_squadra(away_raw)
+                })
+    return partite
+
 @st.cache_data(ttl=1800)
-def scarica_prossime_partite(giorni_avanti=21):
-    """Scarica automaticamente il calendario delle prossime partite di Serie A."""
+def scarica_prossime_partite(giorni_avanti=25):
+    """Scarica automaticamente il calendario delle prossime partite di Serie A con più fallback."""
     oggi = datetime.now(timezone.utc)
     fine = oggi + timedelta(days=giorni_avanti)
     date_range = f"{oggi.strftime('%Y%m%d')}-{fine.strftime('%Y%m%d')}"
-    url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/scoreboard?dates={date_range}"
-    partite = []
-    try:
-        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            data = json.loads(resp.read().decode('utf-8'))
-        for ev in data.get('events', []):
-            status_state = ev.get('status', {}).get('type', {}).get('state', '')
-            # Prendi partite non ancora concluse ('pre' = programmata, 'in' = live)
-            if status_state in ['pre', 'in']:
-                dt_str = ev.get('date', '')
-                try:
-                    dt_utc = datetime.fromisoformat(dt_str.replace('Z', '+00:00'))
-                    # Converti in orario italiano (UTC+1 / UTC+2)
-                    dt_it = dt_utc + timedelta(hours=1)
-                    data_fmt = dt_it.strftime('%d/%m/%Y')
-                    ora_fmt = dt_it.strftime('%H:%M')
-                except Exception:
-                    data_fmt, ora_fmt = dt_str[:10], ""
-                comps = ev.get('competitions', [{}])[0].get('competitors', [])
-                home_raw, away_raw = "", ""
-                for c in comps:
-                    if c.get('homeAway') == 'home':
-                        home_raw = c.get('team', {}).get('displayName', '')
-                    elif c.get('homeAway') == 'away':
-                        away_raw = c.get('team', {}).get('displayName', '')
-                if home_raw and away_raw:
-                    partite.append({
-                        'Data_dt': dt_utc,
-                        'Data': data_fmt,
-                        'Ora': ora_fmt,
-                        'Casa': normalizza_squadra(home_raw),
-                        'Trasferta': normalizza_squadra(away_raw)
-                    })
-    except Exception:
-        pass
-    if partite:
-        partite.sort(key=lambda x: x['Data_dt'])
+    urls = [
+        f"https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/scoreboard?dates={date_range}",
+        "https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/scoreboard"
+    ]
+    partite_map = {}
+    for u in urls:
+        try:
+            req = urllib.request.Request(u, headers={'User-Agent': 'Mozilla/5.0'})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode('utf-8'))
+            for p in _estrai_eventi_espn(data):
+                key = (p['Data'], p['Casa'], p['Trasferta'])
+                partite_map[key] = p
+        except Exception:
+            continue
+
+    partite = list(partite_map.values())
+    partite.sort(key=lambda x: x['Data_dt'])
     return partite
 
 def media_pesata(valori, pesi):
@@ -308,19 +317,16 @@ df_tiri = df.dropna(subset=['Tiri_Totali_Casa', 'Tiri_Totali_Trasferta']).copy()
 st.title("⚽ Analizzatore Match & Tip Serie A")
 st.caption(f"Database storico: {len(df_all)} partite | Ultimo risultato registrato: {data_max.strftime('%d/%m/%Y')}")
 
-# Due sezioni principali: Prossime Giornate Automatiche vs Confronto Singolo
 sezione_prossime, sezione_singola = st.tabs(["📅 Prossime Partite Serie A (Automatico)", "🔍 Confronto Dettagliato 2 Squadre"])
 
-prossime = scarica_prossime_partite(giorni_avanti=21)
+prossime = scarica_prossime_partite(giorni_avanti=25)
 
 with sezione_prossime:
     st.subheader("🗓️ Calendario & Pronostici Prossime Giornate")
     if prossime:
         righe_tab = []
-        opzioni_rapide = []
         for m in prossime:
             res = analizza_match(df_tiri, m['Casa'], m['Trasferta'])
-            opzioni_rapide.append(f"{m['Data']} {m['Ora']} | {m['Casa']} vs {m['Trasferta']}")
             righe_tab.append({
                 "Data": m['Data'],
                 "Ora": m['Ora'],
@@ -339,14 +345,13 @@ with sezione_prossime:
         st.dataframe(df_prossime, hide_index=True, use_container_width=True)
         st.caption("💡 Puoi selezionare una di queste partite nella seconda scheda ('Confronto Dettagliato 2 Squadre') per vedere tutti i grafici e gli scontri diretti.")
     else:
-        st.info("Nessuna partita programmata trovata al momento nel feed automatico (pausa nazionali o fine campionato). Usa la seconda scheda per confrontare manualmente due squadre qualsiasi.")
+        st.info("Nessuna partita programmata trovata al momento nel feed automatico. Usa la seconda scheda per confrontare manualmente due squadre qualsiasi.")
 
 with sezione_singola:
     squadre_recenti = sorted(df_all[df_all['Stagione'].isin(['2024-2025', '2025-2026', '2026-2027'])]['Squadra_Casa'].unique().tolist())
     tutte_squadre = sorted(df_all['Squadra_Casa'].unique().tolist())
     lista_scelta = squadre_recenti + [s for s in tutte_squadre if s not in squadre_recenti]
 
-    # Se ci sono prossime partite, offri un selettore rapido
     default_casa = "Inter" if "Inter" in lista_scelta else lista_scelta[0]
     default_trasf = "Juventus" if "Juventus" in lista_scelta else lista_scelta[1]
 
@@ -391,7 +396,6 @@ with sezione_singola:
     c4.metric("Over 2.5 Gol", f"{p_over25:.1f}%")
     c5.metric("Gol / Gol (GG)", f"{p_gg:.1f}%")
 
-    # Barra grafica probabilità 1X2
     fig_1x2 = go.Figure()
     fig_1x2.add_trace(go.Bar(y=['Esito'], x=[p1], name=f'1 - {sq_casa} ({p1:.1f}%)', orientation='h', marker_color='#2CEAA3', text=f"1: {p1:.1f}%", textposition='inside'))
     fig_1x2.add_trace(go.Bar(y=['Esito'], x=[px], name=f'X - Pareggio ({px:.1f}%)', orientation='h', marker_color='#8D99AE', text=f"X: {px:.1f}%", textposition='inside'))
@@ -399,7 +403,6 @@ with sezione_singola:
     fig_1x2.update_layout(barmode='stack', height=110, margin=dict(l=0, r=0, t=10, b=10), xaxis=dict(showticklabels=False, range=[0, 100]), yaxis=dict(showticklabels=False), paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5))
     st.plotly_chart(fig_1x2, use_container_width=True)
 
-    # Tip Automatici
     st.subheader("🎯 Tip Suggeriti dal Modello")
     tips_dettaglio = []
     if p1 >= 55: tips_dettaglio.append(f"Vittoria {sq_casa} (1) — {p1:.1f}%")
@@ -424,12 +427,11 @@ with sezione_singola:
 
     st.divider()
 
-    # Confronto Grafico Statistiche Attese
     col_g1, col_g2 = st.columns([3, 2])
 
     with col_g1:
         st.subheader("📈 Confronto Statistiche Attese")
-        categorie = ['Calci d\'Angolo', 'Tiri in Porta', 'Tiri Totali', 'Gol Attesi (xG)']
+        categorie = ['Calci d'Angolo', 'Tiri in Porta', 'Tiri Totali', 'Gol Attesi (xG)']
         val_casa = [round(angoli_c, 1), round(porta_c, 1), round(tiri_c, 1), round(gol_c, 2)]
         val_trasf = [round(angoli_t, 1), round(porta_t, 1), round(tiri_t, 1), round(gol_t, 2)]
 
@@ -467,7 +469,6 @@ with sezione_singola:
 
     st.divider()
 
-    # Ultime sfide dirette e forma recente
     tab1, tab2, tab3 = st.tabs(["⚔️ Ultimi Scontri Diretti", f"🏠 Ultime 5 in Casa ({sq_casa})", f"✈️ Ultime 5 in Trasferta ({sq_trasf})"])
     cols_view = ['Stagione', 'Data', 'Squadra_Casa', 'Gol_Casa', 'Gol_Trasferta', 'Squadra_Trasferta', 'Tiri_Totali_Casa', 'Tiri_Totali_Trasferta', 'Tiri_In_Porta_Casa', 'Tiri_In_Porta_Trasferta']
 
