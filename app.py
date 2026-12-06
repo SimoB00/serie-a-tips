@@ -140,11 +140,12 @@ def aggiorna_stagione_corrente():
     st.cache_data.clear()
     return len(df_new), nome_stagione
 
-def _estrai_eventi_espn(data_json):
+def _estrai_eventi_espn(data_json, includi_giocate=True):
     partite = []
     for ev in data_json.get('events', []):
         status_state = ev.get('status', {}).get('type', {}).get('state', '')
-        if status_state in ['pre', 'in']:
+        # Includi partite programmate ('pre'), in corso ('in') e, se richiesto, già concluse ('post') della giornata corrente
+        if status_state in ['pre', 'in'] or (includi_giocate and status_state == 'post'):
             dt_str = ev.get('date', '')
             try:
                 dt_utc = datetime.fromisoformat(dt_str.replace('Z', '+00:00'))
@@ -156,27 +157,39 @@ def _estrai_eventi_espn(data_json):
                 data_fmt, ora_fmt = dt_str[:10], ""
             comps = ev.get('competitions', [{}])[0].get('competitors', [])
             home_raw, away_raw = "", ""
+            home_score, away_score = "", ""
             for c in comps:
                 if c.get('homeAway') == 'home':
                     home_raw = c.get('team', {}).get('displayName', '')
+                    if status_state in ['post', 'in']:
+                        home_score = str(c.get('score', ''))
                 elif c.get('homeAway') == 'away':
                     away_raw = c.get('team', {}).get('displayName', '')
+                    if status_state in ['post', 'in']:
+                        away_score = str(c.get('score', ''))
+            stato_label = "⏳ In programma"
+            if status_state == 'in':
+                stato_label = f"🔴 Live ({home_score}-{away_score})"
+            elif status_state == 'post':
+                stato_label = f"✅ Giocata ({home_score}-{away_score})"
             if home_raw and away_raw:
                 partite.append({
                     'Data_dt': dt_utc,
                     'Data': data_fmt,
                     'Ora': ora_fmt,
                     'Casa': normalizza_squadra(home_raw),
-                    'Trasferta': normalizza_squadra(away_raw)
+                    'Trasferta': normalizza_squadra(away_raw),
+                    'Stato': stato_label
                 })
     return partite
 
 @st.cache_data(ttl=1800)
-def scarica_prossime_partite(giorni_avanti=25):
-    """Scarica automaticamente il calendario delle prossime partite di Serie A con più fallback."""
+def scarica_prossime_partite(giorni_indietro=3, giorni_avanti=25):
+    """Scarica tutte le partite della giornata corrente (incluse quelle già giocate negli ultimi giorni) e quelle future."""
     oggi = datetime.now(timezone.utc)
+    inizio = oggi - timedelta(days=giorni_indietro)
     fine = oggi + timedelta(days=giorni_avanti)
-    date_range = f"{oggi.strftime('%Y%m%d')}-{fine.strftime('%Y%m%d')}"
+    date_range = f"{inizio.strftime('%Y%m%d')}-{fine.strftime('%Y%m%d')}"
     urls = [
         f"https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/scoreboard?dates={date_range}",
         "https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/scoreboard"
@@ -187,7 +200,7 @@ def scarica_prossime_partite(giorni_avanti=25):
             req = urllib.request.Request(u, headers={'User-Agent': 'Mozilla/5.0'})
             with urllib.request.urlopen(req, timeout=10) as resp:
                 data = json.loads(resp.read().decode('utf-8'))
-            for p in _estrai_eventi_espn(data):
+            for p in _estrai_eventi_espn(data, includi_giocate=True):
                 key = (p['Data'], p['Casa'], p['Trasferta'])
                 partite_map[key] = p
         except Exception:
@@ -319,15 +332,66 @@ st.caption(f"Database storico: {len(df_all)} partite | Ultimo risultato registra
 
 sezione_prossime, sezione_singola = st.tabs(["📅 Prossime Partite Serie A (Automatico)", "🔍 Confronto Dettagliato 2 Squadre"])
 
-prossime = scarica_prossime_partite(giorni_avanti=25)
+if "giornata_personalizzata" not in st.session_state:
+    st.session_state.giornata_personalizzata = []
+
+prossime_auto = scarica_prossime_partite(giorni_indietro=3, giorni_avanti=25)
+
+# Unisci partite personalizzate aggiunte dall'utente + partite automatiche evitando duplicati
+partite_combinate = []
+chiavi_viste = set()
+for p in st.session_state.giornata_personalizzata:
+    k = (p['Data'], p['Casa'], p['Trasferta'])
+    if k not in chiavi_viste:
+        chiavi_viste.add(k)
+        partite_combinate.append(p)
+for p in prossime_auto:
+    k = (p['Data'], p['Casa'], p['Trasferta'])
+    if k not in chiavi_viste:
+        chiavi_viste.add(k)
+        partite_combinate.append(p)
+
+squadre_recenti = sorted(df_all[df_all['Stagione'].isin(['2024-2025', '2025-2026', '2026-2027'])]['Squadra_Casa'].unique().tolist())
+tutte_squadre = sorted(df_all['Squadra_Casa'].unique().tolist())
+lista_scelta = squadre_recenti + [s for s in tutte_squadre if s not in squadre_recenti]
 
 with sezione_prossime:
-    st.subheader("🗓️ Calendario & Pronostici Prossime Giornate")
-    if prossime:
+    st.subheader("🗓️ Partite della Giornata & Prossimi Turni")
+    with st.expander("➕ Aggiungi manualmente una partita o tutta la giornata (es. Giornata 14, 15...)"):
+        col_a1, col_a2, col_a3, col_a4 = st.columns([2, 2, 1.5, 1.5])
+        with col_a1:
+            add_casa = st.selectbox("Casa", lista_scelta, key="add_casa_box")
+        with col_a2:
+            add_trasf = st.selectbox("Trasferta", lista_scelta, index=1 if len(lista_scelta) > 1 else 0, key="add_trasf_box")
+        with col_a3:
+            add_data = st.text_input("Data (gg/mm/aaaa)", value=datetime.now().strftime("%d/%m/%Y"))
+        with col_a4:
+            add_ora = st.text_input("Ora", value="20:45")
+        c_btn1, c_btn2 = st.columns([1, 1])
+        with c_btn1:
+            if st.button("➕ Aggiungi partita alla lista", use_container_width=True):
+                if add_casa != add_trasf:
+                    st.session_state.giornata_personalizzata.append({
+                        "Data": add_data,
+                        "Ora": add_ora,
+                        "Casa": add_casa,
+                        "Trasferta": add_trasf,
+                        "Stato": "📌 Aggiunta"
+                    })
+                    st.rerun()
+                else:
+                    st.warning("Scegli due squadre diverse.")
+        with c_btn2:
+            if st.session_state.giornata_personalizzata and st.button("🗑️ Svuota aggiunte manuali", use_container_width=True):
+                st.session_state.giornata_personalizzata = []
+                st.rerun()
+
+    if partite_combinate:
         righe_tab = []
-        for m in prossime:
+        for m in partite_combinate:
             res = analizza_match(df_tiri, m['Casa'], m['Trasferta'])
             righe_tab.append({
+                "Stato": m.get('Stato', '⏳ In programma'),
                 "Data": m['Data'],
                 "Ora": m['Ora'],
                 "Casa": m['Casa'],
@@ -343,29 +407,25 @@ with sezione_prossime:
             })
         df_prossime = pd.DataFrame(righe_tab)
         st.dataframe(df_prossime, hide_index=True, use_container_width=True)
-        st.caption("💡 Puoi selezionare una di queste partite nella seconda scheda ('Confronto Dettagliato 2 Squadre') per vedere tutti i grafici e gli scontri diretti.")
+        st.caption("💡 Include le partite già disputate negli ultimi giorni della giornata e quelle future. Puoi selezionare qualsiasi match nella seconda scheda ('Confronto Dettagliato 2 Squadre') per vedere grafici e statistiche.")
     else:
-        st.info("Nessuna partita programmata trovata al momento nel feed automatico. Usa la seconda scheda per confrontare manualmente due squadre qualsiasi.")
+        st.info("Nessuna partita trovata al momento nel feed automatico. Puoi aggiungerle da '➕ Aggiungi manualmente una partita' oppure usare la seconda scheda.")
 
 with sezione_singola:
-    squadre_recenti = sorted(df_all[df_all['Stagione'].isin(['2024-2025', '2025-2026', '2026-2027'])]['Squadra_Casa'].unique().tolist())
-    tutte_squadre = sorted(df_all['Squadra_Casa'].unique().tolist())
-    lista_scelta = squadre_recenti + [s for s in tutte_squadre if s not in squadre_recenti]
-
     default_casa = "Inter" if "Inter" in lista_scelta else lista_scelta[0]
     default_trasf = "Juventus" if "Juventus" in lista_scelta else lista_scelta[1]
 
-    if prossime:
+    if partite_combinate:
         scelta_calendario = st.selectbox(
-            "⚡ Selezione rapida da una prossima partita di Serie A (oppure scegli manualmente sotto):",
-            ["-- Selezione manuale --"] + [f"{m['Data']} ({m['Ora']}) - {m['Casa']} vs {m['Trasferta']}" for m in prossime]
+            "⚡ Selezione rapida dalle partite della giornata / prossime partite (oppure scegli manualmente sotto):",
+            ["-- Selezione manuale --"] + [f"{m['Data']} ({m['Ora']}) - {m['Casa']} vs {m['Trasferta']} [{m.get('Stato', '')}]" for m in partite_combinate]
         )
         if scelta_calendario != "-- Selezione manuale --":
-            idx_p = [f"{m['Data']} ({m['Ora']}) - {m['Casa']} vs {m['Trasferta']}" for m in prossime].index(scelta_calendario)
-            if prossime[idx_p]['Casa'] in lista_scelta:
-                default_casa = prossime[idx_p]['Casa']
-            if prossime[idx_p]['Trasferta'] in lista_scelta:
-                default_trasf = prossime[idx_p]['Trasferta']
+            idx_p = [f"{m['Data']} ({m['Ora']}) - {m['Casa']} vs {m['Trasferta']} [{m.get('Stato', '')}]" for m in partite_combinate].index(scelta_calendario)
+            if partite_combinate[idx_p]['Casa'] in lista_scelta:
+                default_casa = partite_combinate[idx_p]['Casa']
+            if partite_combinate[idx_p]['Trasferta'] in lista_scelta:
+                default_trasf = partite_combinate[idx_p]['Trasferta']
 
     col_s1, col_s2 = st.columns(2)
     with col_s1:
