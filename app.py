@@ -6,6 +6,7 @@ import plotly.graph_objects as go
 from scipy.stats import poisson
 import urllib.request
 import json
+import re
 from datetime import datetime, timedelta, timezone
 
 # Configurazione pagina
@@ -118,6 +119,8 @@ def calcola_codice_stagione_corrente():
 def carica_dati():
     df = pd.read_csv(DATA_FILE, encoding="utf-8-sig")
     df['Data_dt'] = pd.to_datetime(df['Data'], dayfirst=True, errors='coerce')
+    df['Squadra_Casa'] = df['Squadra_Casa'].astype(str).str.strip().apply(normalizza_squadra)
+    df['Squadra_Trasferta'] = df['Squadra_Trasferta'].astype(str).str.strip().apply(normalizza_squadra)
     df = df.dropna(subset=['Data_dt']).sort_values('Data_dt').reset_index(drop=True)
     return df
 
@@ -129,8 +132,8 @@ def aggiorna_stagione_corrente(scrivi_file=True):
     present_cols = [c for c in COL_MAP.keys() if c in df_new.columns]
     df_new = df_new[present_cols].rename(columns=COL_MAP)
     df_new.insert(0, 'Stagione', nome_stagione)
-    df_new['Squadra_Casa'] = df_new['Squadra_Casa'].astype(str).str.strip()
-    df_new['Squadra_Trasferta'] = df_new['Squadra_Trasferta'].astype(str).str.strip()
+    df_new['Squadra_Casa'] = df_new['Squadra_Casa'].astype(str).str.strip().apply(normalizza_squadra)
+    df_new['Squadra_Trasferta'] = df_new['Squadra_Trasferta'].astype(str).str.strip().apply(normalizza_squadra)
 
     df_old = pd.read_csv(DATA_FILE, encoding="utf-8-sig")
     df_old = df_old[df_old['Stagione'] != nome_stagione]
@@ -243,137 +246,134 @@ def scarica_prossime_partite(giorni_indietro=7, giorni_avanti=14):
     return partite
 
 def valuta_tip_su_match(tip_str, gc, gt, hs, ast_shots, hst, ast_ot, hc_ang, ac_ang, hc_amm, ac_amm, hc_falli, ac_falli, sq_casa, sq_trasf):
-    """Verifica se un singolo tip testuale è andato a segno dato il risultato reale."""
+    """Verifica se un singolo tip testuale è andato a segno dato il risultato e le statistiche reali."""
+    tip_clean = str(tip_str).strip()
+    casa_norm = normalizza_squadra(sq_casa).lower()
+    trasf_norm = normalizza_squadra(sq_trasf).lower()
+
+    def _ruolo_squadra(testo):
+        t_low = normalizza_squadra(testo).lower()
+        if t_low.startswith(casa_norm + " "):
+            return "casa"
+        if t_low.startswith(trasf_norm + " "):
+            return "trasferta"
+        return None
+
+    def _val_valido(v):
+        return v is not None and not (isinstance(v, float) and np.isnan(v))
+
     tot_gol = gc + gt
-    tot_ang = (hc_ang + ac_ang) if (hc_ang is not None and ac_ang is not None and not np.isnan(hc_ang) and not np.isnan(ac_ang)) else np.nan
-    tot_amm = (hc_amm + ac_amm) if (hc_amm is not None and ac_amm is not None and not np.isnan(hc_amm) and not np.isnan(ac_amm)) else np.nan
-    tot_falli = (hc_falli + ac_falli) if (hc_falli is not None and ac_falli is not None and not np.isnan(hc_falli) and not np.isnan(ac_falli)) else np.nan
-    if tip_str.startswith("1 "):
-        return gc > gt
-    if tip_str.startswith("2 "):
-        return gt > gc
-    if tip_str.startswith("1X "):
-        return gc >= gt
-    if tip_str.startswith("X2 "):
-        return gt >= gc
-    if tip_str.startswith("Over 2.5"):
-        return tot_gol > 2.5
-    if tip_str.startswith("Under 2.5"):
-        return tot_gol < 2.5
-    if tip_str.startswith("GG "):
-        return (gc > 0) and (gt > 0)
-    if "Falli" in tip_str and ("Ov " in tip_str or "Un " in tip_str):
-        try:
-            if "Ov " in tip_str:
-                soglia = float(tip_str.split("Ov ")[1].split(" Falli")[0])
-                if tip_str.startswith(f"{sq_casa} "):
-                    return None if (hc_falli is None or np.isnan(hc_falli)) else bool(hc_falli > soglia)
-                if tip_str.startswith(f"{sq_trasf} "):
-                    return None if (ac_falli is None or np.isnan(ac_falli)) else bool(ac_falli > soglia)
-            elif "Un " in tip_str:
-                soglia = float(tip_str.split("Un ")[1].split(" Falli")[0])
-                if tip_str.startswith(f"{sq_casa} "):
-                    return None if (hc_falli is None or np.isnan(hc_falli)) else bool(hc_falli < soglia)
-                if tip_str.startswith(f"{sq_trasf} "):
-                    return None if (ac_falli is None or np.isnan(ac_falli)) else bool(ac_falli < soglia)
-        except Exception:
-            return None
-    if tip_str.startswith("Over ") and "Falli" in tip_str:
-        try:
-            soglia = float(tip_str.split("Over ")[1].split(" Falli")[0])
-            return None if np.isnan(tot_falli) else bool(tot_falli > soglia)
-        except Exception:
-            return None
-    if tip_str.startswith("Under ") and "Falli" in tip_str:
-        try:
-            soglia = float(tip_str.split("Under ")[1].split(" Falli")[0])
-            return None if np.isnan(tot_falli) else bool(tot_falli < soglia)
-        except Exception:
-            return None
-    if tip_str.startswith("Over ") and "Ammonizioni" in tip_str:
-        try:
-            soglia = float(tip_str.split("Over ")[1].split(" Ammonizioni")[0])
-            return None if np.isnan(tot_amm) else bool(tot_amm > soglia)
-        except Exception:
-            return None
-    if tip_str.startswith("Under ") and "Ammonizioni" in tip_str:
-        try:
-            soglia = float(tip_str.split("Under ")[1].split(" Ammonizioni")[0])
-            return None if np.isnan(tot_amm) else bool(tot_amm < soglia)
-        except Exception:
-            return None
-    if "Angoli" in tip_str and "Ov " in tip_str:
-        try:
-            soglia = float(tip_str.split("Ov ")[1].split(" Angoli")[0])
-            if tip_str.startswith(f"{sq_casa} "):
-                return (hc_ang is not None and not np.isnan(hc_ang) and hc_ang > soglia)
-            if tip_str.startswith(f"{sq_trasf} "):
-                return (ac_ang is not None and not np.isnan(ac_ang) and ac_ang > soglia)
-        except Exception:
-            return None
-    if tip_str.startswith("Over ") and "Angoli" in tip_str:
-        try:
-            soglia = float(tip_str.split("Over ")[1].split(" Angoli")[0])
-            return None if np.isnan(tot_ang) else bool(tot_ang > soglia)
-        except Exception:
-            return None
-    if tip_str.startswith("Under ") and "Angoli" in tip_str:
-        try:
-            soglia = float(tip_str.split("Under ")[1].split(" Angoli")[0])
-            return None if np.isnan(tot_ang) else bool(tot_ang < soglia)
-        except Exception:
-            return None
-    if "Ov " in tip_str and "Tiri Porta" in tip_str:
-        try:
-            soglia = float(tip_str.split("Ov ")[1].split(" Tiri Porta")[0])
-            if tip_str.startswith(f"{sq_casa} "):
-                return (hst is not None and not np.isnan(hst) and hst > soglia)
-            if tip_str.startswith(f"{sq_trasf} "):
-                return (ast_ot is not None and not np.isnan(ast_ot) and ast_ot > soglia)
-        except Exception:
-            return None
-    if "Ov " in tip_str and "Tiri" in tip_str:
-        try:
-            soglia = float(tip_str.split("Ov ")[1].split(" Tiri")[0])
-            if tip_str.startswith(f"{sq_casa} "):
-                return (hs is not None and not np.isnan(hs) and hs > soglia)
-            if tip_str.startswith(f"{sq_trasf} "):
-                return (ast_shots is not None and not np.isnan(ast_shots) and ast_shots > soglia)
-        except Exception:
-            return None
+    tot_ang = (hc_ang + ac_ang) if (_val_valido(hc_ang) and _val_valido(ac_ang)) else np.nan
+    tot_amm = (hc_amm + ac_amm) if (_val_valido(hc_amm) and _val_valido(ac_amm)) else np.nan
+    tot_falli = (hc_falli + ac_falli) if (_val_valido(hc_falli) and _val_valido(ac_falli)) else np.nan
 
-    def _in_mg_range(val, mg_code):
-        intervalli = {
-            "MG 1-2": (1, 2),
-            "MG 1-3": (1, 3),
-            "MG 2-3": (2, 3),
-            "MG 2-4": (2, 4),
-        }
-        if mg_code not in intervalli:
-            return None
-        lo, hi = intervalli[mg_code]
-        return bool(lo <= int(round(val)) <= hi)
+    if re.match(r"^1\b", tip_clean):
+        return bool(gc > gt)
+    if re.match(r"^2\b", tip_clean):
+        return bool(gt > gc)
+    if re.match(r"^1X\b", tip_clean):
+        return bool(gc >= gt)
+    if re.match(r"^X2\b", tip_clean):
+        return bool(gt >= gc)
+    if re.match(r"^Over\s+2\.5\b", tip_clean):
+        return bool(tot_gol > 2.5)
+    if re.match(r"^Under\s+2\.5\b", tip_clean):
+        return bool(tot_gol < 2.5)
+    if re.match(r"^GG\b", tip_clean):
+        return bool((gc > 0) and (gt > 0))
 
-    if tip_str.startswith("Combo MG: "):
-        try:
-            corpo = tip_str.split("Combo MG: ")[1].split(" (")[0]
-            parte_c, parte_t = corpo.split(" + ")
-            mg_c_code = "MG " + parte_c.split(" MG ")[1].strip()
-            mg_t_code = "MG " + parte_t.split(" MG ")[1].strip()
-            ok_c = _in_mg_range(gc, mg_c_code)
-            ok_t = _in_mg_range(gt, mg_t_code)
-            if ok_c is None or ok_t is None:
+    m_falli_sq = re.search(r"\b(Ov|Un)\s+([0-9]+(?:\.[0-9]+)?)\s+Falli\b", tip_clean)
+    if m_falli_sq:
+        lato = m_falli_sq.group(1)
+        soglia = float(m_falli_sq.group(2))
+        ruolo = _ruolo_squadra(tip_clean)
+        if ruolo == "casa":
+            return None if not _val_valido(hc_falli) else bool(hc_falli > soglia if lato == "Ov" else hc_falli < soglia)
+        if ruolo == "trasferta":
+            return None if not _val_valido(ac_falli) else bool(ac_falli > soglia if lato == "Ov" else ac_falli < soglia)
+
+    m_falli_tot = re.search(r"\b(Over|Under)\s+([0-9]+(?:\.[0-9]+)?)\s+Falli\b", tip_clean)
+    if m_falli_tot:
+        lato = m_falli_tot.group(1)
+        soglia = float(m_falli_tot.group(2))
+        if not _val_valido(tot_falli):
+            return None
+        return bool(tot_falli > soglia if lato == "Over" else tot_falli < soglia)
+
+    m_amm_tot = re.search(r"\b(Over|Under)\s+([0-9]+(?:\.[0-9]+)?)\s+Ammonizioni\b", tip_clean)
+    if m_amm_tot:
+        lato = m_amm_tot.group(1)
+        soglia = float(m_amm_tot.group(2))
+        if not _val_valido(tot_amm):
+            return None
+        return bool(tot_amm > soglia if lato == "Over" else tot_amm < soglia)
+
+    m_ang_sq = re.search(r"\b(Ov|Un)\s+([0-9]+(?:\.[0-9]+)?)\s+Angoli\b", tip_clean)
+    if m_ang_sq:
+        lato = m_ang_sq.group(1)
+        soglia = float(m_ang_sq.group(2))
+        ruolo = _ruolo_squadra(tip_clean)
+        if ruolo == "casa":
+            return None if not _val_valido(hc_ang) else bool(hc_ang > soglia if lato == "Ov" else hc_ang < soglia)
+        if ruolo == "trasferta":
+            return None if not _val_valido(ac_ang) else bool(ac_ang > soglia if lato == "Ov" else ac_ang < soglia)
+
+    m_ang_tot = re.search(r"\b(Over|Under)\s+([0-9]+(?:\.[0-9]+)?)\s+Angoli\b", tip_clean)
+    if m_ang_tot:
+        lato = m_ang_tot.group(1)
+        soglia = float(m_ang_tot.group(2))
+        if not _val_valido(tot_ang):
+            return None
+        return bool(tot_ang > soglia if lato == "Over" else tot_ang < soglia)
+
+    m_tp_sq = re.search(r"\b(Ov|Un)\s+([0-9]+(?:\.[0-9]+)?)\s+Tiri Porta\b", tip_clean)
+    if m_tp_sq:
+        lato = m_tp_sq.group(1)
+        soglia = float(m_tp_sq.group(2))
+        ruolo = _ruolo_squadra(tip_clean)
+        if ruolo == "casa":
+            return None if not _val_valido(hst) else bool(hst > soglia if lato == "Ov" else hst < soglia)
+        if ruolo == "trasferta":
+            return None if not _val_valido(ast_ot) else bool(ast_ot > soglia if lato == "Ov" else ast_ot < soglia)
+
+    m_tiri_sq = re.search(r"\b(Ov|Un)\s+([0-9]+(?:\.[0-9]+)?)\s+Tiri\b", tip_clean)
+    if m_tiri_sq:
+        lato = m_tiri_sq.group(1)
+        soglia = float(m_tiri_sq.group(2))
+        ruolo = _ruolo_squadra(tip_clean)
+        if ruolo == "casa":
+            return None if not _val_valido(hs) else bool(hs > soglia if lato == "Ov" else hs < soglia)
+        if ruolo == "trasferta":
+            return None if not _val_valido(ast_shots) else bool(ast_shots > soglia if lato == "Ov" else ast_shots < soglia)
+
+    if tip_clean.startswith("Combo MG: "):
+        m_combo = re.search(r"Combo MG:\s*(.+?)\s+(MG\s+[0-9]-[0-9])\s*\+\s*(.+?)\s+(MG\s+[0-9]-[0-9])", tip_clean)
+        if m_combo:
+            sq_c_txt, mg_c_code, sq_t_txt, mg_t_code = m_combo.groups()
+            r_c = _ruolo_squadra(sq_c_txt + " x")
+            r_t = _ruolo_squadra(sq_t_txt + " x")
+            val_c = gc if r_c == "casa" else (gt if r_c == "trasferta" else None)
+            val_t = gt if r_t == "trasferta" else (gc if r_t == "casa" else None)
+            if val_c is None or val_t is None:
                 return None
-            return bool(ok_c and ok_t)
-        except Exception:
-            return None
+            intervalli = {"MG 1-2": (1, 2), "MG 1-3": (1, 3), "MG 2-3": (2, 3), "MG 2-4": (2, 4)}
+            if mg_c_code in intervalli and mg_t_code in intervalli:
+                lc, hc = intervalli[mg_c_code]
+                lt, ht = intervalli[mg_t_code]
+                return bool((lc <= int(val_c) <= hc) and (lt <= int(val_t) <= ht))
+        return None
 
-    for mg_code in ["MG 2-3", "MG 2-4", "MG 1-3", "MG 1-2"]:
-        if f" {mg_code} " in tip_str:
-            if tip_str.startswith(f"{sq_casa} "):
-                return _in_mg_range(gc, mg_code)
-            if tip_str.startswith(f"{sq_trasf} "):
-                return _in_mg_range(gt, mg_code)
+    m_mg_sq = re.search(r"\b(MG\s+[0-9]-[0-9])\b", tip_clean)
+    if m_mg_sq:
+        mg_code = m_mg_sq.group(1)
+        intervalli = {"MG 1-2": (1, 2), "MG 1-3": (1, 3), "MG 2-3": (2, 3), "MG 2-4": (2, 4)}
+        if mg_code in intervalli:
+            lo, hi = intervalli[mg_code]
+            ruolo = _ruolo_squadra(tip_clean)
+            if ruolo == "casa":
+                return bool(lo <= int(gc) <= hi)
+            if ruolo == "trasferta":
+                return bool(lo <= int(gt) <= hi)
 
     return None
 
@@ -393,19 +393,23 @@ def calcola_backtest_stagione(df_storico_json, stagione_target, lambda_val, max_
                 df_rec['Data_dt'] = pd.to_datetime(df_rec['Data_dt'], errors='coerce')
                 esistenti = set(zip(
                     valid_full['Data'].astype(str),
-                    valid_full['Squadra_Casa'].astype(str),
-                    valid_full['Squadra_Trasferta'].astype(str)
+                    valid_full['Squadra_Casa'].astype(str).apply(normalizza_squadra),
+                    valid_full['Squadra_Trasferta'].astype(str).apply(normalizza_squadra)
                 ))
                 nuove_righe = []
                 for _, r_rec in df_rec.iterrows():
-                    chiave = (str(r_rec.get('Data', '')), str(r_rec.get('Casa', '')), str(r_rec.get('Trasferta', '')))
+                    chiave = (
+                        str(r_rec.get('Data', '')),
+                        normalizza_squadra(r_rec.get('Casa', '')),
+                        normalizza_squadra(r_rec.get('Trasferta', ''))
+                    )
                     if chiave not in esistenti and pd.notna(r_rec.get('Gol_Casa_live')) and pd.notna(r_rec.get('Gol_Trasferta_live')):
                         nuove_righe.append({
                             'Stagione': stagione_target,
                             'Data': str(r_rec.get('Data', '')),
                             'Data_dt': r_rec['Data_dt'],
-                            'Squadra_Casa': str(r_rec.get('Casa', '')),
-                            'Squadra_Trasferta': str(r_rec.get('Trasferta', '')),
+                            'Squadra_Casa': chiave[1],
+                            'Squadra_Trasferta': chiave[2],
                             'Gol_Casa': float(r_rec['Gol_Casa_live']),
                             'Gol_Trasferta': float(r_rec['Gol_Trasferta_live']),
                             'Tiri_Totali_Casa': np.nan,
@@ -532,7 +536,6 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
             if (gc + gt) > 2.5: p_over25 += p
             if gc > 0 and gt > 0: p_gg += p
 
-    # Probabilità Multigoal Casa (gc) e Ospite (gt) tramite Poisson
     p_mg_c_1_2 = sum(poisson.pmf(k, gol_c) for k in [1, 2]) * 100.0 if gol_c > 0 else 0.0
     p_mg_c_1_3 = sum(poisson.pmf(k, gol_c) for k in [1, 2, 3]) * 100.0 if gol_c > 0 else 0.0
     p_mg_c_2_3 = sum(poisson.pmf(k, gol_c) for k in [2, 3]) * 100.0 if gol_c > 0 else 0.0
@@ -549,14 +552,12 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
     p_over25, p_gg = p_over25 * 100, p_gg * 100
     risultati_esatti.sort(key=lambda x: x[1], reverse=True)
 
-    # Calcolo probabilità Corner (distribuzione di Poisson sui corner attesi)
     angoli_tot = angoli_c + angoli_t
     p_over95_ang = (1.0 - poisson.cdf(9, angoli_tot)) * 100.0 if angoli_tot > 0 else 0.0
     p_over105_ang = (1.0 - poisson.cdf(10, angoli_tot)) * 100.0 if angoli_tot > 0 else 0.0
     p_under85_ang = poisson.cdf(8, angoli_tot) * 100.0 if angoli_tot > 0 else 0.0
     p_under95_ang = poisson.cdf(9, angoli_tot) * 100.0 if angoli_tot > 0 else 0.0
 
-    # Calcolo probabilità Ammonizioni (distribuzione di Poisson sulle ammonizioni attese)
     amm_tot = amm_c + amm_t
     p_over35_amm = (1.0 - poisson.cdf(3, amm_tot)) * 100.0 if amm_tot > 0 else 0.0
     p_over45_amm = (1.0 - poisson.cdf(4, amm_tot)) * 100.0 if amm_tot > 0 else 0.0
@@ -564,7 +565,6 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
     p_under35_amm = poisson.cdf(3, amm_tot) * 100.0 if amm_tot > 0 else 0.0
     p_under45_amm = poisson.cdf(4, amm_tot) * 100.0 if amm_tot > 0 else 0.0
 
-    # Calcolo probabilità Falli (distribuzione di Poisson sui falli attesi)
     falli_tot = falli_c + falli_t
     p_over225_falli = (1.0 - poisson.cdf(22, falli_tot)) * 100.0 if falli_tot > 0 else 0.0
     p_over245_falli = (1.0 - poisson.cdf(24, falli_tot)) * 100.0 if falli_tot > 0 else 0.0
@@ -584,7 +584,6 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
 
     if p_gg >= 58: tips.append(f"GG ({p_gg:.0f}%)")
 
-    # Tip Corner Totali e Squadra (solo con segnali netti su dati storici reali)
     if angoli_tot > 0:
         if p_over105_ang >= 54:
             tips.append(f"Over 10.5 Angoli ({p_over105_ang:.0f}%, attesi {angoli_tot:.1f})")
@@ -604,7 +603,6 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
         if p_t_ov45 >= 58:
             tips.append(f"{sq_trasf} Ov 4.5 Angoli ({p_t_ov45:.0f}%)")
 
-    # Tip Ammonizioni Totali (soglie selettive per evitare sovraccarico di tip)
     if amm_tot > 0:
         if p_over55_amm >= 58:
             tips.append(f"Over 5.5 Ammonizioni ({p_over55_amm:.0f}%, attese {amm_tot:.1f})")
@@ -615,7 +613,6 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
         elif p_under45_amm >= 68:
             tips.append(f"Under 4.5 Ammonizioni ({p_under45_amm:.0f}%, attese {amm_tot:.1f})")
 
-    # Tip Falli Totali (linee bilanciate su dati storici reali)
     if falli_tot > 0:
         if p_over265_falli >= 56:
             tips.append(f"Over 26.5 Falli ({p_over265_falli:.0f}%, attesi {falli_tot:.1f})")
@@ -626,7 +623,6 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
         elif p_under245_falli >= 66:
             tips.append(f"Under 24.5 Falli ({p_under245_falli:.0f}%, attesi {falli_tot:.1f})")
 
-    # Tip Falli Singola Squadra (Casa e Trasferta)
     if falli_c > 0:
         p_c_ov135_f = (1.0 - poisson.cdf(13, falli_c)) * 100.0
         p_c_ov125_f = (1.0 - poisson.cdf(12, falli_c)) * 100.0
@@ -654,7 +650,6 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
     if porta_c >= 5.0: tips.append(f"{sq_casa} Ov {np.floor(porta_c - 1.0):.1f} Tiri Porta")
     if porta_t >= 4.5: tips.append(f"{sq_trasf} Ov {np.floor(porta_t - 1.0):.1f} Tiri Porta")
 
-    # Multigoal Casa e Ospite nei consigliati (selezioniamo la fascia più probabile e sensata per squadra)
     mg_c_candidati = [
         ("MG 2-3", p_mg_c_2_3, 52.0),
         ("MG 2-4", p_mg_c_2_4, 62.0),
@@ -677,7 +672,6 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
         miglior_t = max(mg_t_scelti, key=lambda x: x[1])
         tips.append(f"{sq_trasf} {miglior_t[0]} ({miglior_t[1]:.0f}%)")
 
-    # Combo Multigoal Casa + Ospite quando entrambe le squadre hanno una fascia forte
     if mg_c_scelti and mg_t_scelti:
         miglior_c = max(mg_c_scelti, key=lambda x: x[1])
         miglior_t = max(mg_t_scelti, key=lambda x: x[1])
