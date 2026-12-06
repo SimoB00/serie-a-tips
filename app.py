@@ -328,6 +328,8 @@ def media_pesata(valori, pesi):
 
 def analizza_match(df_tiri, sq_casa, sq_trasf):
     def calcola_atteso(col_casa, col_trasf):
+        if col_casa not in df_tiri.columns or col_trasf not in df_tiri.columns:
+            return 0.0, 0.0
         m_c = media_pesata(df_tiri[col_casa].values, df_tiri['Peso'].values)
         m_t = media_pesata(df_tiri[col_trasf].values, df_tiri['Peso'].values)
         c_rows = df_tiri[df_tiri['Squadra_Casa'] == sq_casa]
@@ -640,9 +642,11 @@ with sezione_verifica:
     with col_v2:
         n_match_ver = st.slider("Ultime partite analizzate", min_value=20, max_value=150, value=80, step=10)
 
-    df_json_cache = df_all[['Stagione', 'Data', 'Data_dt', 'Squadra_Casa', 'Squadra_Trasferta',
-                            'Gol_Casa', 'Gol_Trasferta', 'Tiri_Totali_Casa', 'Tiri_Totali_Trasferta',
-                            'Tiri_In_Porta_Casa', 'Tiri_In_Porta_Trasferta']].to_json()
+    cols_backtest = ['Stagione', 'Data', 'Data_dt', 'Squadra_Casa', 'Squadra_Trasferta',
+                     'Gol_Casa', 'Gol_Trasferta', 'Tiri_Totali_Casa', 'Tiri_Totali_Trasferta',
+                     'Tiri_In_Porta_Casa', 'Tiri_In_Porta_Trasferta', 'Angoli_Casa', 'Angoli_Trasferta']
+    cols_presenti = [c for c in cols_backtest if c in df_all.columns]
+    df_json_cache = df_all[cols_presenti].to_json()
 
     with st.spinner("Calcolo verifica storica in corso..."):
         df_ver, tot_t, presi_t, perc_t = calcola_backtest_stagione(df_json_cache, st_scelta, lambda_decay, max_match=n_match_ver)
