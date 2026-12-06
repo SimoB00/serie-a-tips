@@ -431,7 +431,7 @@ with sezione_singola:
 
     with col_g1:
         st.subheader("📈 Confronto Statistiche Attese")
-        categorie = ['Calci d'Angolo', 'Tiri in Porta', 'Tiri Totali', 'Gol Attesi (xG)']
+        categorie = ["Calci d'Angolo", 'Tiri in Porta', 'Tiri Totali', 'Gol Attesi (xG)']
         val_casa = [round(angoli_c, 1), round(porta_c, 1), round(tiri_c, 1), round(gol_c, 2)]
         val_trasf = [round(angoli_t, 1), round(porta_t, 1), round(tiri_t, 1), round(gol_t, 2)]
 
