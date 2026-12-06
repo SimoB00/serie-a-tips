@@ -217,6 +217,108 @@ def scarica_prossime_partite(giorni_indietro=3, giorni_avanti=14):
     partite.sort(key=lambda x: x['Data_dt'])
     return partite
 
+def valuta_tip_su_match(tip_str, gc, gt, hs, ast_shots, hst, ast_ot, sq_casa, sq_trasf):
+    """Verifica se un singolo tip testuale è andato a segno dato il risultato reale."""
+    tot_gol = gc + gt
+    if tip_str.startswith("1 "):
+        return gc > gt
+    if tip_str.startswith("2 "):
+        return gt > gc
+    if tip_str.startswith("1X "):
+        return gc >= gt
+    if tip_str.startswith("X2 "):
+        return gt >= gc
+    if tip_str.startswith("Over 2.5"):
+        return tot_gol > 2.5
+    if tip_str.startswith("Under 2.5"):
+        return tot_gol < 2.5
+    if tip_str.startswith("GG "):
+        return (gc > 0) and (gt > 0)
+    if "Ov " in tip_str and "Tiri Porta" in tip_str:
+        try:
+            soglia = float(tip_str.split("Ov ")[1].split(" Tiri Porta")[0])
+            if tip_str.startswith(f"{sq_casa} "):
+                return (hst is not None and not np.isnan(hst) and hst > soglia)
+            if tip_str.startswith(f"{sq_trasf} "):
+                return (ast_ot is not None and not np.isnan(ast_ot) and ast_ot > soglia)
+        except Exception:
+            return None
+    if "Ov " in tip_str and "Tiri" in tip_str:
+        try:
+            soglia = float(tip_str.split("Ov ")[1].split(" Tiri")[0])
+            if tip_str.startswith(f"{sq_casa} "):
+                return (hs is not None and not np.isnan(hs) and hs > soglia)
+            if tip_str.startswith(f"{sq_trasf} "):
+                return (ast_shots is not None and not np.isnan(ast_shots) and ast_shots > soglia)
+        except Exception:
+            return None
+    return None
+
+@st.cache_data(show_spinner=False)
+def calcola_backtest_stagione(df_storico_json, stagione_target, lambda_val, max_match=120):
+    """Calcola l'esito dei Tip sulle partite già concluse della stagione selezionata usando solo i dati precedenti a ciascun match."""
+    df_s = pd.read_json(df_storico_json)
+    df_s['Data_dt'] = pd.to_datetime(df_s['Data_dt'])
+    df_s = df_s.sort_values('Data_dt').reset_index(drop=True)
+
+    valid_full = df_s.dropna(subset=['Gol_Casa', 'Gol_Trasferta', 'Tiri_Totali_Casa', 'Tiri_Totali_Trasferta']).reset_index(drop=True)
+    target_rows = valid_full[valid_full['Stagione'] == stagione_target].tail(max_match)
+    if target_rows.empty:
+        target_rows = valid_full.tail(min(50, len(valid_full)))
+
+    righe_esito = []
+    tot_tip = 0
+    tip_presi = 0
+
+    for idx_match in target_rows.index:
+        row = valid_full.loc[idx_match]
+        hist_prima = valid_full.iloc[:idx_match]
+        if len(hist_prima) < 60:
+            continue
+        rif_data = row['Data_dt']
+        gg_diff = (rif_data - hist_prima['Data_dt']).dt.days.values
+        pesi = np.exp(-lambda_val * np.maximum(gg_diff, 0))
+        df_sub = hist_prima.copy()
+        df_sub['Peso'] = pesi
+
+        sq_c = row['Squadra_Casa']
+        sq_t = row['Squadra_Trasferta']
+        res_m = analizza_match(df_sub, sq_c, sq_t)
+
+        gc = float(row['Gol_Casa'])
+        gt = float(row['Gol_Trasferta'])
+        hs = float(row['Tiri_Totali_Casa']) if pd.notna(row.get('Tiri_Totali_Casa')) else np.nan
+        as_shots = float(row['Tiri_Totali_Trasferta']) if pd.notna(row.get('Tiri_Totali_Trasferta')) else np.nan
+        hst = float(row['Tiri_In_Porta_Casa']) if pd.notna(row.get('Tiri_In_Porta_Casa')) else np.nan
+        ast_ot = float(row['Tiri_In_Porta_Trasferta']) if pd.notna(row.get('Tiri_In_Porta_Trasferta')) else np.nan
+
+        valutazioni = []
+        for t in res_m['tips']:
+            esito_t = valuta_tip_su_match(t, gc, gt, hs, as_shots, hst, ast_ot, sq_c, sq_t)
+            if esito_t is True:
+                tot_tip += 1
+                tip_presi += 1
+                valutazioni.append(f"✅ {t}")
+            elif esito_t is False:
+                tot_tip += 1
+                valutazioni.append(f"❌ {t}")
+            else:
+                valutazioni.append(f"➖ {t}")
+
+        righe_esito.append({
+            "Stagione": row['Stagione'],
+            "Data": row['Data'],
+            "Casa": sq_c,
+            "Trasferta": sq_t,
+            "Risultato": f"{int(gc)}-{int(gt)}",
+            "1 / X / 2 (%)": f"{res_m['p1']:.0f}% / {res_m['px']:.0f}% / {res_m['p2']:.0f}%",
+            "Verifica Tip": " | ".join(valutazioni)
+        })
+
+    righe_esito.reverse()
+    win_rate = (tip_presi / tot_tip * 100) if tot_tip > 0 else 0.0
+    return pd.DataFrame(righe_esito), tot_tip, tip_presi, win_rate
+
 def media_pesata(valori, pesi):
     mask = ~np.isnan(valori) & ~np.isnan(pesi)
     if np.sum(pesi[mask]) == 0:
@@ -337,7 +439,7 @@ df_tiri = df.dropna(subset=['Tiri_Totali_Casa', 'Tiri_Totali_Trasferta']).copy()
 st.title("⚽ Analizzatore Match & Tip Serie A")
 st.caption(f"Database storico: {len(df_all)} partite | Ultimo risultato registrato: {data_max.strftime('%d/%m/%Y')}")
 
-sezione_prossime, sezione_singola = st.tabs(["📅 Prossime Partite Serie A (Automatico)", "🔍 Confronto Dettagliato 2 Squadre"])
+sezione_prossime, sezione_singola, sezione_verifica = st.tabs(["📅 Prossime Partite Serie A (Automatico)", "🔍 Confronto Dettagliato 2 Squadre", "📈 Verifica Tip Passati"])
 
 if "giornata_personalizzata" not in st.session_state:
     st.session_state.giornata_personalizzata = []
@@ -522,3 +624,34 @@ with sezione_singola:
     with tab3:
         last_t = df_all[df_all['Squadra_Trasferta'] == sq_trasf].tail(5).iloc[::-1]
         st.dataframe(last_t[cols_view], hide_index=True, use_container_width=True)
+
+with sezione_verifica:
+    st.subheader("📈 Verifica Storica dei Tip Suggeriti")
+    st.caption("Calcolo point-in-time: per ogni partita già conclusa il modello usa solo i dati disponibili fino a quel momento, senza sbirciare il futuro.")
+
+    stagioni_disp = sorted(df_all['Stagione'].unique().tolist(), reverse=True)
+    _, nome_st_corrente = calcola_codice_stagione_corrente()
+    default_st_idx = stagioni_disp.index(nome_st_corrente) if nome_st_corrente in stagioni_disp else 0
+
+    col_v1, col_v2 = st.columns([2, 1])
+    with col_v1:
+        st_scelta = st.selectbox("Seleziona stagione da verificare", stagioni_disp, index=default_st_idx)
+    with col_v2:
+        n_match_ver = st.slider("Ultime partite analizzate", min_value=20, max_value=150, value=80, step=10)
+
+    df_json_cache = df_all[['Stagione', 'Data', 'Data_dt', 'Squadra_Casa', 'Squadra_Trasferta',
+                            'Gol_Casa', 'Gol_Trasferta', 'Tiri_Totali_Casa', 'Tiri_Totali_Trasferta',
+                            'Tiri_In_Porta_Casa', 'Tiri_In_Porta_Trasferta']].to_json()
+
+    with st.spinner("Calcolo verifica storica in corso..."):
+        df_ver, tot_t, presi_t, perc_t = calcola_backtest_stagione(df_json_cache, st_scelta, lambda_decay, max_match=n_match_ver)
+
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Tip Valutati", tot_t)
+    m2.metric("Tip Andati a Segno", presi_t)
+    m3.metric("Percentuale Successo", f"{perc_t:.1f}%")
+
+    if not df_ver.empty:
+        st.dataframe(df_ver, hide_index=True, use_container_width=True)
+    else:
+        st.info("Nessun match valido trovato per la stagione selezionata.")
