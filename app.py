@@ -121,7 +121,7 @@ def carica_dati():
     df = df.dropna(subset=['Data_dt']).sort_values('Data_dt').reset_index(drop=True)
     return df
 
-def aggiorna_stagione_corrente():
+def aggiorna_stagione_corrente(scrivi_file=True):
     codice_stagione, nome_stagione = calcola_codice_stagione_corrente()
     url = f"https://www.football-data.co.uk/mmz4281/{codice_stagione}/I1.csv"
     df_new = pd.read_csv(url, encoding="utf-8-sig", on_bad_lines="skip")
@@ -137,15 +137,26 @@ def aggiorna_stagione_corrente():
     df_merged = pd.concat([df_old, df_new], ignore_index=True)
     df_merged['Data_dt'] = pd.to_datetime(df_merged['Data'], dayfirst=True, errors='coerce')
     df_merged = df_merged.sort_values(['Data_dt', 'Squadra_Casa']).drop(columns=['Data_dt']).reset_index(drop=True)
-    df_merged.to_csv(DATA_FILE, index=False, encoding="utf-8-sig")
+    if scrivi_file:
+        try:
+            df_merged.to_csv(DATA_FILE, index=False, encoding="utf-8-sig")
+        except Exception:
+            pass
     st.cache_data.clear()
     return len(df_new), nome_stagione
+
+@st.cache_data(ttl=900)
+def sincronizza_automatica_stagione():
+    """Sincronizza automaticamente i risultati più recenti di Football-Data senza bloccare l'avvio se la rete è lenta."""
+    try:
+        return aggiorna_stagione_corrente(scrivi_file=True)
+    except Exception:
+        return None, None
 
 def _estrai_eventi_espn(data_json, includi_giocate=True):
     partite = []
     for ev in data_json.get('events', []):
         status_state = ev.get('status', {}).get('type', {}).get('state', '')
-        # Includi partite programmate ('pre'), in corso ('in') e, se richiesto, già concluse ('post') della giornata corrente
         if status_state in ['pre', 'in'] or (includi_giocate and status_state == 'post'):
             dt_str = ev.get('date', '')
             try:
@@ -158,21 +169,31 @@ def _estrai_eventi_espn(data_json, includi_giocate=True):
                 data_fmt, ora_fmt = dt_str[:10], ""
             comps = ev.get('competitions', [{}])[0].get('competitors', [])
             home_raw, away_raw = "", ""
-            home_score, away_score = "", ""
+            home_score, away_score = None, None
             for c in comps:
                 if c.get('homeAway') == 'home':
                     home_raw = c.get('team', {}).get('displayName', '')
                     if status_state in ['post', 'in']:
-                        home_score = str(c.get('score', ''))
+                        try:
+                            home_score = int(str(c.get('score', '')).strip())
+                        except Exception:
+                            home_score = None
                 elif c.get('homeAway') == 'away':
                     away_raw = c.get('team', {}).get('displayName', '')
                     if status_state in ['post', 'in']:
-                        away_score = str(c.get('score', ''))
+                        try:
+                            away_score = int(str(c.get('score', '')).strip())
+                        except Exception:
+                            away_score = None
             stato_label = "⏳ In programma"
             if status_state == 'in':
-                stato_label = f"🔴 Live ({home_score}-{away_score})"
+                hc = home_score if home_score is not None else 0
+                ac = away_score if away_score is not None else 0
+                stato_label = f"🔴 Live ({hc}-{ac})"
             elif status_state == 'post':
-                stato_label = f"✅ Giocata ({home_score}-{away_score})"
+                hc = home_score if home_score is not None else 0
+                ac = away_score if away_score is not None else 0
+                stato_label = f"✅ Giocata ({hc}-{ac})"
             if home_raw and away_raw:
                 partite.append({
                     'Data_dt': dt_utc,
@@ -180,12 +201,15 @@ def _estrai_eventi_espn(data_json, includi_giocate=True):
                     'Ora': ora_fmt,
                     'Casa': normalizza_squadra(home_raw),
                     'Trasferta': normalizza_squadra(away_raw),
-                    'Stato': stato_label
+                    'Stato': stato_label,
+                    'Stato_raw': status_state,
+                    'Gol_Casa_live': home_score,
+                    'Gol_Trasferta_live': away_score
                 })
     return partite
 
 @st.cache_data(ttl=1800)
-def scarica_prossime_partite(giorni_indietro=3, giorni_avanti=14):
+def scarica_prossime_partite(giorni_indietro=7, giorni_avanti=14):
     """Scarica automaticamente tutte le partite della giornata corrente (incluse quelle già giocate nei giorni precedenti del turno) e dei prossimi turni, interrogando giorno per giorno."""
     oggi = datetime.now(timezone.utc)
     partite_map = {}
@@ -256,13 +280,50 @@ def valuta_tip_su_match(tip_str, gc, gt, hs, ast_shots, hst, ast_ot, sq_casa, sq
     return None
 
 @st.cache_data(show_spinner=False)
-def calcola_backtest_stagione(df_storico_json, stagione_target, lambda_val, max_match=120):
-    """Calcola l'esito dei Tip sulle partite già concluse della stagione selezionata usando solo i dati precedenti a ciascun match."""
+def calcola_backtest_stagione(df_storico_json, stagione_target, lambda_val, max_match=120, partite_giocate_recenti_json=None):
+    """Calcola l'esito dei Tip sulle partite già concluse della stagione selezionata usando solo i dati precedenti a ciascun match, includendo anche i risultati appena conclusi sul feed."""
     df_s = pd.read_json(io.StringIO(df_storico_json))
-    df_s['Data_dt'] = pd.to_datetime(df_s['Data_dt'])
-    df_s = df_s.sort_values('Data_dt').reset_index(drop=True)
+    df_s['Data_dt'] = pd.to_datetime(df_s['Data_dt'], errors='coerce')
+    df_s = df_s.dropna(subset=['Data_dt']).sort_values('Data_dt').reset_index(drop=True)
 
-    valid_full = df_s.dropna(subset=['Gol_Casa', 'Gol_Trasferta', 'Tiri_Totali_Casa', 'Tiri_Totali_Trasferta']).reset_index(drop=True)
+    valid_full = df_s.dropna(subset=['Gol_Casa', 'Gol_Trasferta']).reset_index(drop=True)
+
+    # Aggiungi eventuali partite concluse recenti (es. primi giorni di dicembre) non ancora presenti nello storico CSV
+    if partite_giocate_recenti_json:
+        try:
+            df_rec = pd.read_json(io.StringIO(partite_giocate_recenti_json))
+            if not df_rec.empty:
+                df_rec['Data_dt'] = pd.to_datetime(df_rec['Data_dt'], errors='coerce')
+                esistenti = set(zip(
+                    valid_full['Data'].astype(str),
+                    valid_full['Squadra_Casa'].astype(str),
+                    valid_full['Squadra_Trasferta'].astype(str)
+                ))
+                nuove_righe = []
+                for _, r_rec in df_rec.iterrows():
+                    chiave = (str(r_rec.get('Data', '')), str(r_rec.get('Casa', '')), str(r_rec.get('Trasferta', '')))
+                    if chiave not in esistenti and pd.notna(r_rec.get('Gol_Casa_live')) and pd.notna(r_rec.get('Gol_Trasferta_live')):
+                        nuove_righe.append({
+                            'Stagione': stagione_target,
+                            'Data': str(r_rec.get('Data', '')),
+                            'Data_dt': r_rec['Data_dt'],
+                            'Squadra_Casa': str(r_rec.get('Casa', '')),
+                            'Squadra_Trasferta': str(r_rec.get('Trasferta', '')),
+                            'Gol_Casa': float(r_rec['Gol_Casa_live']),
+                            'Gol_Trasferta': float(r_rec['Gol_Trasferta_live']),
+                            'Tiri_Totali_Casa': np.nan,
+                            'Tiri_Totali_Trasferta': np.nan,
+                            'Tiri_In_Porta_Casa': np.nan,
+                            'Tiri_In_Porta_Trasferta': np.nan,
+                            'Angoli_Casa': np.nan,
+                            'Angoli_Trasferta': np.nan
+                        })
+                if nuove_righe:
+                    valid_full = pd.concat([valid_full, pd.DataFrame(nuove_righe)], ignore_index=True)
+                    valid_full = valid_full.sort_values('Data_dt').reset_index(drop=True)
+        except Exception:
+            pass
+
     target_rows = valid_full[valid_full['Stagione'] == stagione_target].tail(max_match)
     if target_rows.empty:
         target_rows = valid_full.tail(min(50, len(valid_full)))
@@ -394,6 +455,9 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
         'tips': tips
     }
 
+# Sincronizzazione automatica all'avvio
+sincronizza_automatica_stagione()
+
 # Sidebar: Controlli e Aggiornamento
 with st.sidebar:
     st.title("⚙️ Controlli Motore")
@@ -401,7 +465,7 @@ with st.sidebar:
     if st.button("🔄 Aggiorna Dati & Calendario", use_container_width=True):
         with st.spinner("Scaricamento risultati e calendario in corso..."):
             try:
-                n_partite, nome_st = aggiorna_stagione_corrente()
+                n_partite, nome_st = aggiorna_stagione_corrente(scrivi_file=True)
                 st.cache_data.clear()
                 st.success(f"Aggiornato! ({n_partite} partite giocate nella stagione {nome_st})")
             except Exception as e:
@@ -444,24 +508,9 @@ st.caption(f"Database storico: {len(df_all)} partite | Ultimo risultato registra
 
 sezione_prossime, sezione_singola, sezione_verifica = st.tabs(["📅 Prossime Partite Serie A (Automatico)", "🔍 Confronto Dettagliato 2 Squadre", "📈 Verifica Tip Passati"])
 
-if "giornata_personalizzata" not in st.session_state:
-    st.session_state.giornata_personalizzata = []
-
-prossime_auto = scarica_prossime_partite(giorni_indietro=7, giorni_avanti=30)
-
-# Unisci partite personalizzate aggiunte dall'utente + partite automatiche evitando duplicati
-partite_combinate = []
-chiavi_viste = set()
-for p in st.session_state.giornata_personalizzata:
-    k = (p['Data'], p['Casa'], p['Trasferta'])
-    if k not in chiavi_viste:
-        chiavi_viste.add(k)
-        partite_combinate.append(p)
-for p in prossime_auto:
-    k = (p['Data'], p['Casa'], p['Trasferta'])
-    if k not in chiavi_viste:
-        chiavi_viste.add(k)
-        partite_combinate.append(p)
+prossime_auto = scarica_prossime_partite(giorni_indietro=7, giorni_avanti=14)
+partite_combinate = list(prossime_auto)
+partite_giocate_recenti = [p for p in prossime_auto if p.get('Stato_raw') == 'post']
 
 squadre_recenti = sorted(df_all[df_all['Stagione'].isin(['2024-2025', '2025-2026', '2026-2027'])]['Squadra_Casa'].unique().tolist())
 tutte_squadre = sorted(df_all['Squadra_Casa'].unique().tolist())
@@ -492,7 +541,7 @@ with sezione_prossime:
         st.dataframe(df_prossime, hide_index=True, use_container_width=True)
         st.caption("💡 Include le partite già disputate negli ultimi giorni della giornata e quelle future. Puoi selezionare qualsiasi match nella seconda scheda ('Confronto Dettagliato 2 Squadre') per vedere grafici e statistiche.")
     else:
-        st.info("Nessuna partita trovata al momento nel feed automatico. Puoi aggiungerle da '➕ Aggiungi manualmente una partita' oppure usare la seconda scheda.")
+        st.info("Nessuna partita trovata al momento nel feed automatico. Usa la seconda scheda per confrontare due squadre.")
 
 with sezione_singola:
     default_casa = "Inter" if "Inter" in lista_scelta else lista_scelta[0]
@@ -630,7 +679,7 @@ with sezione_singola:
 
 with sezione_verifica:
     st.subheader("📈 Verifica Storica dei Tip Suggeriti")
-    st.caption("Calcolo point-in-time: per ogni partita già conclusa il modello usa solo i dati disponibili fino a quel momento, senza sbirciare il futuro.")
+    st.caption("Calcolo point-in-time: per ogni partita già conclusa il modello usa solo i dati disponibili fino a quel momento, includendo anche i risultati appena conclusi del turno.")
 
     stagioni_disp = sorted(df_all['Stagione'].unique().tolist(), reverse=True)
     _, nome_st_corrente = calcola_codice_stagione_corrente()
@@ -648,8 +697,16 @@ with sezione_verifica:
     cols_presenti = [c for c in cols_backtest if c in df_all.columns]
     df_json_cache = df_all[cols_presenti].to_json()
 
+    giocate_rec_json = pd.DataFrame(partite_giocate_recenti).to_json() if partite_giocate_recenti else None
+
     with st.spinner("Calcolo verifica storica in corso..."):
-        df_ver, tot_t, presi_t, perc_t = calcola_backtest_stagione(df_json_cache, st_scelta, lambda_decay, max_match=n_match_ver)
+        df_ver, tot_t, presi_t, perc_t = calcola_backtest_stagione(
+            df_json_cache,
+            st_scelta,
+            lambda_decay,
+            max_match=n_match_ver,
+            partite_giocate_recenti_json=giocate_rec_json
+        )
 
     m1, m2, m3 = st.columns(3)
     m1.metric("Tip Valutati", tot_t)
