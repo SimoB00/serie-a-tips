@@ -156,9 +156,88 @@ def sincronizza_automatica_stagione():
     except Exception:
         return None, None
 
-def _estrai_eventi_espn(data_json, includi_giocate=True):
+def _estrai_statistiche_boxscore_espn(summary_json, casa_norm, trasf_norm):
+    """Estrae statistiche di gara (Tiri Totali, Tiri in Porta, Angoli, Ammonizioni, Falli) dal boxscore ESPN."""
+    stats = {
+        'Tiri_Totali_Casa': np.nan, 'Tiri_Totali_Trasferta': np.nan,
+        'Tiri_In_Porta_Casa': np.nan, 'Tiri_In_Porta_Trasferta': np.nan,
+        'Angoli_Casa': np.nan, 'Angoli_Trasferta': np.nan,
+        'Ammonizioni_Casa': np.nan, 'Ammonizioni_Trasferta': np.nan,
+        'Falli_Casa': np.nan, 'Falli_Trasferta': np.nan,
+    }
+    boxscore = summary_json.get('boxscore', {})
+    teams_block = boxscore.get('teams', [])
+    if not isinstance(teams_block, list) or len(teams_block) < 2:
+        return stats
+
+    def _to_float(val):
+        if val is None:
+            return np.nan
+        s = str(val).strip()
+        if not s or s.lower() in ['nan', 'none', '-', 'n/a']:
+            return np.nan
+        m = re.search(r"[-+]?[0-9]+(?:\.[0-9]+)?", s)
+        return float(m.group(0)) if m else np.nan
+
+    for idx_t, t_entry in enumerate(teams_block):
+        team_info = t_entry.get('team', {})
+        display_name = normalizza_squadra(team_info.get('displayName', '')).lower()
+        home_away = str(t_entry.get('homeAway', '')).lower()
+
+        if home_away == 'home' or display_name == casa_norm.lower():
+            lato = 'Casa'
+        elif home_away == 'away' or display_name == trasf_norm.lower():
+            lato = 'Trasferta'
+        else:
+            lato = 'Casa' if idx_t == 0 else 'Trasferta'
+
+        for st_item in t_entry.get('statistics', []):
+            nome_stat = " ".join(str(
+                st_item.get('name') or st_item.get('label') or st_item.get('displayName') or ''
+            ).lower().split())
+            val_num = _to_float(st_item.get('displayValue') if st_item.get('displayValue') is not None else st_item.get('value'))
+            if np.isnan(val_num):
+                continue
+
+            if any(k in nome_stat for k in ['total shots', 'shots total', 'tiri totali']) or nome_stat == 'shots':
+                stats[f'Tiri_Totali_{lato}'] = val_num
+            elif any(k in nome_stat for k in ['shots on target', 'shots on goal', 'tiri in porta', 'on target']):
+                stats[f'Tiri_In_Porta_{lato}'] = val_num
+            elif any(k in nome_stat for k in ['corner kicks', 'corners', 'calci d\'angolo', 'angoli']):
+                stats[f'Angoli_{lato}'] = val_num
+            elif any(k in nome_stat for k in ['yellow cards', 'ammonizioni', 'cartellini gialli']):
+                stats[f'Ammonizioni_{lato}'] = val_num
+            elif any(k in nome_stat for k in ['fouls committed', 'fouls', 'falli']):
+                stats[f'Falli_{lato}'] = val_num
+
+    return stats
+
+
+def _recupera_statistiche_evento_espn(event_id, casa_norm, trasf_norm):
+    """Scarica il dettaglio del singolo match ESPN e restituisce le statistiche disponibili."""
+    vuote = {
+        'Tiri_Totali_Casa': np.nan, 'Tiri_Totali_Trasferta': np.nan,
+        'Tiri_In_Porta_Casa': np.nan, 'Tiri_In_Porta_Trasferta': np.nan,
+        'Angoli_Casa': np.nan, 'Angoli_Trasferta': np.nan,
+        'Ammonizioni_Casa': np.nan, 'Ammonizioni_Trasferta': np.nan,
+        'Falli_Casa': np.nan, 'Falli_Trasferta': np.nan,
+    }
+    if not event_id:
+        return vuote
+    url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/summary?event={event_id}"
+    try:
+        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            summary_data = json.loads(resp.read().decode('utf-8'))
+        return _estrai_statistiche_boxscore_espn(summary_data, casa_norm, trasf_norm)
+    except Exception:
+        return vuote
+
+
+def _estrai_eventi_espn(data_json, includi_giocate=True, arricchisci_statistiche=True):
     partite = []
     for ev in data_json.get('events', []):
+        event_id = str(ev.get('id', '')).strip()
         status_state = ev.get('status', {}).get('type', {}).get('state', '')
         if status_state in ['pre', 'in'] or (includi_giocate and status_state == 'post'):
             dt_str = ev.get('date', '')
@@ -198,17 +277,31 @@ def _estrai_eventi_espn(data_json, includi_giocate=True):
                 ac = away_score if away_score is not None else 0
                 stato_label = f"✅ Giocata ({hc}-{ac})"
             if home_raw and away_raw:
-                partite.append({
+                casa_norm = normalizza_squadra(home_raw)
+                trasf_norm = normalizza_squadra(away_raw)
+                stats_match = {
+                    'Tiri_Totali_Casa': np.nan, 'Tiri_Totali_Trasferta': np.nan,
+                    'Tiri_In_Porta_Casa': np.nan, 'Tiri_In_Porta_Trasferta': np.nan,
+                    'Angoli_Casa': np.nan, 'Angoli_Trasferta': np.nan,
+                    'Ammonizioni_Casa': np.nan, 'Ammonizioni_Trasferta': np.nan,
+                    'Falli_Casa': np.nan, 'Falli_Trasferta': np.nan,
+                }
+                if arricchisci_statistiche and status_state == 'post' and event_id:
+                    stats_match = _recupera_statistiche_evento_espn(event_id, casa_norm, trasf_norm)
+                riga_p = {
+                    'event_id': event_id,
                     'Data_dt': dt_utc,
                     'Data': data_fmt,
                     'Ora': ora_fmt,
-                    'Casa': normalizza_squadra(home_raw),
-                    'Trasferta': normalizza_squadra(away_raw),
+                    'Casa': casa_norm,
+                    'Trasferta': trasf_norm,
                     'Stato': stato_label,
                     'Stato_raw': status_state,
                     'Gol_Casa_live': home_score,
                     'Gol_Trasferta_live': away_score
-                })
+                }
+                riga_p.update(stats_match)
+                partite.append(riga_p)
     return partite
 
 @st.cache_data(ttl=1800)
@@ -404,6 +497,10 @@ def calcola_backtest_stagione(df_storico_json, stagione_target, lambda_val, max_
                         normalizza_squadra(r_rec.get('Trasferta', ''))
                     )
                     if chiave not in esistenti and pd.notna(r_rec.get('Gol_Casa_live')) and pd.notna(r_rec.get('Gol_Trasferta_live')):
+                        def _num_or_nan(col):
+                            v = r_rec.get(col, np.nan)
+                            return float(v) if pd.notna(v) else np.nan
+
                         nuove_righe.append({
                             'Stagione': stagione_target,
                             'Data': str(r_rec.get('Data', '')),
@@ -412,17 +509,48 @@ def calcola_backtest_stagione(df_storico_json, stagione_target, lambda_val, max_
                             'Squadra_Trasferta': chiave[2],
                             'Gol_Casa': float(r_rec['Gol_Casa_live']),
                             'Gol_Trasferta': float(r_rec['Gol_Trasferta_live']),
-                            'Tiri_Totali_Casa': np.nan,
-                            'Tiri_Totali_Trasferta': np.nan,
-                            'Tiri_In_Porta_Casa': np.nan,
-                            'Tiri_In_Porta_Trasferta': np.nan,
-                            'Angoli_Casa': np.nan,
-                            'Angoli_Trasferta': np.nan,
-                            'Ammonizioni_Casa': np.nan,
-                            'Ammonizioni_Trasferta': np.nan,
-                            'Falli_Casa': np.nan,
-                            'Falli_Trasferta': np.nan
+                            'Tiri_Totali_Casa': _num_or_nan('Tiri_Totali_Casa'),
+                            'Tiri_Totali_Trasferta': _num_or_nan('Tiri_Totali_Trasferta'),
+                            'Tiri_In_Porta_Casa': _num_or_nan('Tiri_In_Porta_Casa'),
+                            'Tiri_In_Porta_Trasferta': _num_or_nan('Tiri_In_Porta_Trasferta'),
+                            'Angoli_Casa': _num_or_nan('Angoli_Casa'),
+                            'Angoli_Trasferta': _num_or_nan('Angoli_Trasferta'),
+                            'Ammonizioni_Casa': _num_or_nan('Ammonizioni_Casa'),
+                            'Ammonizioni_Trasferta': _num_or_nan('Ammonizioni_Trasferta'),
+                            'Falli_Casa': _num_or_nan('Falli_Casa'),
+                            'Falli_Trasferta': _num_or_nan('Falli_Trasferta')
                         })
+                mappa_stat_rec = {}
+                for _, r_rec in df_rec.iterrows():
+                    if pd.notna(r_rec.get('Gol_Casa_live')) and pd.notna(r_rec.get('Gol_Trasferta_live')):
+                        chiave = (
+                            str(r_rec.get('Data', '')),
+                            normalizza_squadra(r_rec.get('Casa', '')),
+                            normalizza_squadra(r_rec.get('Trasferta', ''))
+                        )
+                        mappa_stat_rec[chiave] = r_rec
+
+                stat_cols = [
+                    'Tiri_Totali_Casa', 'Tiri_Totali_Trasferta',
+                    'Tiri_In_Porta_Casa', 'Tiri_In_Porta_Trasferta',
+                    'Angoli_Casa', 'Angoli_Trasferta',
+                    'Ammonizioni_Casa', 'Ammonizioni_Trasferta',
+                    'Falli_Casa', 'Falli_Trasferta'
+                ]
+                for idx_v, r_v in valid_full.iterrows():
+                    chiave_v = (
+                        str(r_v.get('Data', '')),
+                        normalizza_squadra(r_v.get('Squadra_Casa', '')),
+                        normalizza_squadra(r_v.get('Squadra_Trasferta', ''))
+                    )
+                    rec_match = mappa_stat_rec.get(chiave_v)
+                    if rec_match is not None:
+                        for sc in stat_cols:
+                            if sc not in valid_full.columns or pd.isna(valid_full.at[idx_v, sc]):
+                                v_rec = rec_match.get(sc, np.nan)
+                                if pd.notna(v_rec):
+                                    valid_full.at[idx_v, sc] = float(v_rec)
+
                 if nuove_righe:
                     valid_full = pd.concat([valid_full, pd.DataFrame(nuove_righe)], ignore_index=True)
                     valid_full = valid_full.sort_values('Data_dt').reset_index(drop=True)
