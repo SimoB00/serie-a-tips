@@ -1,3 +1,4 @@
+import io
 import streamlit as st
 import pandas as pd
 import numpy as np
@@ -257,7 +258,7 @@ def valuta_tip_su_match(tip_str, gc, gt, hs, ast_shots, hst, ast_ot, sq_casa, sq
 @st.cache_data(show_spinner=False)
 def calcola_backtest_stagione(df_storico_json, stagione_target, lambda_val, max_match=120):
     """Calcola l'esito dei Tip sulle partite già concluse della stagione selezionata usando solo i dati precedenti a ciascun match."""
-    df_s = pd.read_json(df_storico_json)
+    df_s = pd.read_json(io.StringIO(df_storico_json))
     df_s['Data_dt'] = pd.to_datetime(df_s['Data_dt'])
     df_s = df_s.sort_values('Data_dt').reset_index(drop=True)
 
