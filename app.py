@@ -242,9 +242,10 @@ def scarica_prossime_partite(giorni_indietro=7, giorni_avanti=14):
     partite.sort(key=lambda x: x['Data_dt'])
     return partite
 
-def valuta_tip_su_match(tip_str, gc, gt, hs, ast_shots, hst, ast_ot, sq_casa, sq_trasf):
+def valuta_tip_su_match(tip_str, gc, gt, hs, ast_shots, hst, ast_ot, hc_ang, ac_ang, sq_casa, sq_trasf):
     """Verifica se un singolo tip testuale è andato a segno dato il risultato reale."""
     tot_gol = gc + gt
+    tot_ang = (hc_ang + ac_ang) if (hc_ang is not None and ac_ang is not None and not np.isnan(hc_ang) and not np.isnan(ac_ang)) else np.nan
     if tip_str.startswith("1 "):
         return gc > gt
     if tip_str.startswith("2 "):
@@ -259,6 +260,27 @@ def valuta_tip_su_match(tip_str, gc, gt, hs, ast_shots, hst, ast_ot, sq_casa, sq
         return tot_gol < 2.5
     if tip_str.startswith("GG "):
         return (gc > 0) and (gt > 0)
+    if "Angoli" in tip_str and "Ov " in tip_str:
+        try:
+            soglia = float(tip_str.split("Ov ")[1].split(" Angoli")[0])
+            if tip_str.startswith(f"{sq_casa} "):
+                return (hc_ang is not None and not np.isnan(hc_ang) and hc_ang > soglia)
+            if tip_str.startswith(f"{sq_trasf} "):
+                return (ac_ang is not None and not np.isnan(ac_ang) and ac_ang > soglia)
+        except Exception:
+            return None
+    if tip_str.startswith("Over ") and "Angoli" in tip_str:
+        try:
+            soglia = float(tip_str.split("Over ")[1].split(" Angoli")[0])
+            return None if np.isnan(tot_ang) else bool(tot_ang > soglia)
+        except Exception:
+            return None
+    if tip_str.startswith("Under ") and "Angoli" in tip_str:
+        try:
+            soglia = float(tip_str.split("Under ")[1].split(" Angoli")[0])
+            return None if np.isnan(tot_ang) else bool(tot_ang < soglia)
+        except Exception:
+            return None
     if "Ov " in tip_str and "Tiri Porta" in tip_str:
         try:
             soglia = float(tip_str.split("Ov ")[1].split(" Tiri Porta")[0])
@@ -353,10 +375,12 @@ def calcola_backtest_stagione(df_storico_json, stagione_target, lambda_val, max_
         as_shots = float(row['Tiri_Totali_Trasferta']) if pd.notna(row.get('Tiri_Totali_Trasferta')) else np.nan
         hst = float(row['Tiri_In_Porta_Casa']) if pd.notna(row.get('Tiri_In_Porta_Casa')) else np.nan
         ast_ot = float(row['Tiri_In_Porta_Trasferta']) if pd.notna(row.get('Tiri_In_Porta_Trasferta')) else np.nan
+        hc_ang = float(row['Angoli_Casa']) if pd.notna(row.get('Angoli_Casa')) else np.nan
+        ac_ang = float(row['Angoli_Trasferta']) if pd.notna(row.get('Angoli_Trasferta')) else np.nan
 
         valutazioni = []
         for t in res_m['tips']:
-            esito_t = valuta_tip_su_match(t, gc, gt, hs, as_shots, hst, ast_ot, sq_c, sq_t)
+            esito_t = valuta_tip_su_match(t, gc, gt, hs, as_shots, hst, ast_ot, hc_ang, ac_ang, sq_c, sq_t)
             if esito_t is True:
                 tot_tip += 1
                 tip_presi += 1
@@ -426,6 +450,13 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
     p_over25, p_gg = p_over25 * 100, p_gg * 100
     risultati_esatti.sort(key=lambda x: x[1], reverse=True)
 
+    # Calcolo probabilità Corner (distribuzione di Poisson sui corner attesi)
+    angoli_tot = angoli_c + angoli_t
+    p_over95_ang = (1.0 - poisson.cdf(9, angoli_tot)) * 100.0 if angoli_tot > 0 else 0.0
+    p_over105_ang = (1.0 - poisson.cdf(10, angoli_tot)) * 100.0 if angoli_tot > 0 else 0.0
+    p_under85_ang = poisson.cdf(8, angoli_tot) * 100.0 if angoli_tot > 0 else 0.0
+    p_under95_ang = poisson.cdf(9, angoli_tot) * 100.0 if angoli_tot > 0 else 0.0
+
     tips = []
     if p1 >= 55: tips.append(f"1 ({p1:.0f}%)")
     elif p2 >= 55: tips.append(f"2 ({p2:.0f}%)")
@@ -436,6 +467,27 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
     elif p_over25 <= 42: tips.append(f"Under 2.5 ({100-p_over25:.0f}%)")
 
     if p_gg >= 58: tips.append(f"GG ({p_gg:.0f}%)")
+
+    # Tip Corner Totali e Squadra (solo con segnali netti su dati storici reali)
+    if angoli_tot > 0:
+        if p_over105_ang >= 54:
+            tips.append(f"Over 10.5 Angoli ({p_over105_ang:.0f}%, attesi {angoli_tot:.1f})")
+        elif p_over95_ang >= 60:
+            tips.append(f"Over 9.5 Angoli ({p_over95_ang:.0f}%, attesi {angoli_tot:.1f})")
+        elif p_under85_ang >= 58:
+            tips.append(f"Under 8.5 Angoli ({p_under85_ang:.0f}%, attesi {angoli_tot:.1f})")
+        elif p_under95_ang >= 62:
+            tips.append(f"Under 9.5 Angoli ({p_under95_ang:.0f}%, attesi {angoli_tot:.1f})")
+
+    if angoli_c >= 6.0:
+        p_c_ov55 = (1.0 - poisson.cdf(5, angoli_c)) * 100.0
+        if p_c_ov55 >= 58:
+            tips.append(f"{sq_casa} Ov 5.5 Angoli ({p_c_ov55:.0f}%)")
+    if angoli_t >= 5.2:
+        p_t_ov45 = (1.0 - poisson.cdf(4, angoli_t)) * 100.0
+        if p_t_ov45 >= 58:
+            tips.append(f"{sq_trasf} Ov 4.5 Angoli ({p_t_ov45:.0f}%)")
+
     if tiri_c >= 14.5: tips.append(f"{sq_casa} Ov {np.floor(tiri_c - 1.5):.1f} Tiri")
     if tiri_t >= 13.5: tips.append(f"{sq_trasf} Ov {np.floor(tiri_t - 1.5):.1f} Tiri")
     if porta_c >= 5.0: tips.append(f"{sq_casa} Ov {np.floor(porta_c - 1.0):.1f} Tiri Porta")
@@ -449,6 +501,11 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
         'tiri_c': tiri_c, 'tiri_t': tiri_t,
         'porta_c': porta_c, 'porta_t': porta_t,
         'angoli_c': angoli_c, 'angoli_t': angoli_t,
+        'angoli_tot': angoli_tot,
+        'p_over95_ang': p_over95_ang,
+        'p_over105_ang': p_over105_ang,
+        'p_under85_ang': p_under85_ang,
+        'p_under95_ang': p_under95_ang,
         'p1': p1, 'px': px, 'p2': p2,
         'p_over25': p_over25, 'p_gg': p_gg,
         'risultati_esatti': risultati_esatti,
@@ -596,23 +653,9 @@ with sezione_singola:
     st.plotly_chart(fig_1x2, use_container_width=True)
 
     st.subheader("🎯 Tip Suggeriti dal Modello")
-    tips_dettaglio = []
-    if p1 >= 55: tips_dettaglio.append(f"Vittoria {sq_casa} (1) — {p1:.1f}%")
-    elif p2 >= 55: tips_dettaglio.append(f"Vittoria {sq_trasf} (2) — {p2:.1f}%")
-    elif (p1 + px) >= 75: tips_dettaglio.append(f"Doppia Chance 1X — {p1+px:.1f}%")
-    elif (p2 + px) >= 75: tips_dettaglio.append(f"Doppia Chance X2 — {p2+px:.1f}%")
-
-    if p_over25 >= 58: tips_dettaglio.append(f"Over 2.5 Gol — {p_over25:.1f}%")
-    elif p_over25 <= 42: tips_dettaglio.append(f"Under 2.5 Gol — {100-p_over25:.1f}%")
-
-    if p_gg >= 58: tips_dettaglio.append(f"Entrambe Segnano (GG) — {p_gg:.1f}%")
-    if tiri_c >= 14.5: tips_dettaglio.append(f"{sq_casa} Over {np.floor(tiri_c - 1.5):.1f} Tiri Totali (Attesi: {tiri_c:.1f})")
-    if tiri_t >= 13.5: tips_dettaglio.append(f"{sq_trasf} Over {np.floor(tiri_t - 1.5):.1f} Tiri Totali (Attesi: {tiri_t:.1f})")
-    if porta_c >= 5.0: tips_dettaglio.append(f"{sq_casa} Over {np.floor(porta_c - 1.0):.1f} Tiri in Porta (Attesi: {porta_c:.1f})")
-    if porta_t >= 4.5: tips_dettaglio.append(f"{sq_trasf} Over {np.floor(porta_t - 1.0):.1f} Tiri in Porta (Attesi: {porta_t:.1f})")
-
-    if not tips_dettaglio:
-        tips_dettaglio.append(f"Match equilibrato — Risultato esatto più probabile: {risultati_esatti[0][0]} ({risultati_esatti[0][1]*100:.1f}%)")
+    tips_dettaglio = list(res['tips'])
+    if tips_dettaglio == [f"Equilibrata (RE: {risultati_esatti[0][0]})"]:
+        tips_dettaglio = [f"Match equilibrato — Risultato esatto più probabile: {risultati_esatti[0][0]} ({risultati_esatti[0][1]*100:.1f}%)"]
 
     html_tips = "".join([f'<span class="tip-badge">✅ {t}</span>' for t in tips_dettaglio])
     st.markdown(html_tips, unsafe_allow_html=True)
