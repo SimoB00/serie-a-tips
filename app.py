@@ -184,25 +184,32 @@ def _estrai_eventi_espn(data_json, includi_giocate=True):
     return partite
 
 @st.cache_data(ttl=1800)
-def scarica_prossime_partite(giorni_indietro=3, giorni_avanti=25):
-    """Scarica tutte le partite della giornata corrente (incluse quelle già giocate negli ultimi giorni) e quelle future."""
+def scarica_prossime_partite(giorni_indietro=3, giorni_avanti=14):
+    """Scarica automaticamente tutte le partite della giornata corrente (incluse quelle già giocate nei giorni precedenti del turno) e dei prossimi turni, interrogando giorno per giorno."""
     oggi = datetime.now(timezone.utc)
-    inizio = oggi - timedelta(days=giorni_indietro)
-    fine = oggi + timedelta(days=giorni_avanti)
-    date_range = f"{inizio.strftime('%Y%m%d')}-{fine.strftime('%Y%m%d')}"
-    urls = [
-        f"https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/scoreboard?dates={date_range}",
-        "https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/scoreboard"
-    ]
     partite_map = {}
-    for u in urls:
+
+    try:
+        req = urllib.request.Request(
+            "https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/scoreboard",
+            headers={'User-Agent': 'Mozilla/5.0'}
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode('utf-8'))
+        for p in _estrai_eventi_espn(data, includi_giocate=True):
+            partite_map[(p['Data'], p['Casa'], p['Trasferta'])] = p
+    except Exception:
+        pass
+
+    for offset in range(-giorni_indietro, giorni_avanti + 1):
+        giorno_str = (oggi + timedelta(days=offset)).strftime('%Y%m%d')
+        url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/scoreboard?dates={giorno_str}"
         try:
-            req = urllib.request.Request(u, headers={'User-Agent': 'Mozilla/5.0'})
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
+            with urllib.request.urlopen(req, timeout=6) as resp:
                 data = json.loads(resp.read().decode('utf-8'))
             for p in _estrai_eventi_espn(data, includi_giocate=True):
-                key = (p['Data'], p['Casa'], p['Trasferta'])
-                partite_map[key] = p
+                partite_map[(p['Data'], p['Casa'], p['Trasferta'])] = p
         except Exception:
             continue
 
@@ -357,74 +364,6 @@ lista_scelta = squadre_recenti + [s for s in tutte_squadre if s not in squadre_r
 
 with sezione_prossime:
     st.subheader("🗓️ Partite della Giornata & Prossimi Turni")
-    with st.expander("➕ Aggiungi manualmente una partita o tutta la giornata (es. Giornata 14, 15...)", expanded=False):
-        st.markdown("**Caricamento rapido a blocchi o singola partita:**")
-        col_a1, col_a2, col_a3, col_a4 = st.columns([2, 2, 1.5, 1.5])
-        with col_a1:
-            add_casa = st.selectbox("Casa", lista_scelta, key="add_casa_box")
-        with col_a2:
-            add_trasf = st.selectbox("Trasferta", lista_scelta, index=1 if len(lista_scelta) > 1 else 0, key="add_trasf_box")
-        with col_a3:
-            add_data = st.text_input("Data (gg/mm/aaaa)", value=datetime.now().strftime("%d/%m/%Y"))
-        with col_a4:
-            add_ora = st.text_input("Ora", value="20:45")
-        c_btn1, c_btn2 = st.columns([1, 1])
-        with c_btn1:
-            if st.button("➕ Aggiungi partita alla lista", use_container_width=True):
-                if add_casa != add_trasf:
-                    st.session_state.giornata_personalizzata.append({
-                        "Data": add_data,
-                        "Ora": add_ora,
-                        "Casa": add_casa,
-                        "Trasferta": add_trasf,
-                        "Stato": "📌 Aggiunta"
-                    })
-                    st.rerun()
-                else:
-                    st.warning("Scegli due squadre diverse.")
-        with c_btn2:
-            if st.session_state.giornata_personalizzata and st.button("🗑️ Svuota aggiunte manuali", use_container_width=True):
-                st.session_state.giornata_personalizzata = []
-                st.rerun()
-
-        st.divider()
-        st.markdown("**Oppure incolla più partite insieme (una per riga, es. `Inter - Milan`):**")
-        testo_giornata = st.text_area(
-            "Elenco partite giornata",
-            placeholder="Inter - Milan\nNapoli - Roma\nJuventus - Atalanta",
-            height=110,
-            label_visibility="collapsed"
-        )
-        if st.button("📥 Importa tutte le righe incollate", use_container_width=True):
-            aggiunte = 0
-            for riga in testo_giornata.splitlines():
-                riga_pulita = riga.strip()
-                if not riga_pulita:
-                    continue
-                sep = None
-                for candidato in [" vs ", " - ", " – ", " — ", ";", ","]:
-                    if candidato in riga_pulita:
-                        sep = candidato
-                        break
-                if sep:
-                    parti = riga_pulita.split(sep, 1)
-                    c_norm = normalizza_squadra(parti[0])
-                    t_norm = normalizza_squadra(parti[1])
-                    if c_norm and t_norm and c_norm != t_norm:
-                        st.session_state.giornata_personalizzata.append({
-                            "Data": add_data,
-                            "Ora": add_ora,
-                            "Casa": c_norm,
-                            "Trasferta": t_norm,
-                            "Stato": "📌 Giornata"
-                        })
-                        aggiunte += 1
-            if aggiunte > 0:
-                st.success(f"Aggiunte {aggiunte} partite!")
-                st.rerun()
-            else:
-                st.warning("Nessuna riga valida trovata. Usa il formato `Casa - Trasferta` (una partita per riga).")
-
     if partite_combinate:
         righe_tab = []
         for m in partite_combinate:
