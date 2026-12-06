@@ -262,6 +262,22 @@ def valuta_tip_su_match(tip_str, gc, gt, hs, ast_shots, hst, ast_ot, hc_ang, ac_
         return tot_gol < 2.5
     if tip_str.startswith("GG "):
         return (gc > 0) and (gt > 0)
+    if "Falli" in tip_str and ("Ov " in tip_str or "Un " in tip_str):
+        try:
+            if "Ov " in tip_str:
+                soglia = float(tip_str.split("Ov ")[1].split(" Falli")[0])
+                if tip_str.startswith(f"{sq_casa} "):
+                    return None if (hc_falli is None or np.isnan(hc_falli)) else bool(hc_falli > soglia)
+                if tip_str.startswith(f"{sq_trasf} "):
+                    return None if (ac_falli is None or np.isnan(ac_falli)) else bool(ac_falli > soglia)
+            elif "Un " in tip_str:
+                soglia = float(tip_str.split("Un ")[1].split(" Falli")[0])
+                if tip_str.startswith(f"{sq_casa} "):
+                    return None if (hc_falli is None or np.isnan(hc_falli)) else bool(hc_falli < soglia)
+                if tip_str.startswith(f"{sq_trasf} "):
+                    return None if (ac_falli is None or np.isnan(ac_falli)) else bool(ac_falli < soglia)
+        except Exception:
+            return None
     if tip_str.startswith("Over ") and "Falli" in tip_str:
         try:
             soglia = float(tip_str.split("Over ")[1].split(" Falli")[0])
@@ -325,6 +341,40 @@ def valuta_tip_su_match(tip_str, gc, gt, hs, ast_shots, hst, ast_ot, hc_ang, ac_
                 return (ast_shots is not None and not np.isnan(ast_shots) and ast_shots > soglia)
         except Exception:
             return None
+
+    def _in_mg_range(val, mg_code):
+        intervalli = {
+            "MG 1-2": (1, 2),
+            "MG 1-3": (1, 3),
+            "MG 2-3": (2, 3),
+            "MG 2-4": (2, 4),
+        }
+        if mg_code not in intervalli:
+            return None
+        lo, hi = intervalli[mg_code]
+        return bool(lo <= int(round(val)) <= hi)
+
+    if tip_str.startswith("Combo MG: "):
+        try:
+            corpo = tip_str.split("Combo MG: ")[1].split(" (")[0]
+            parte_c, parte_t = corpo.split(" + ")
+            mg_c_code = "MG " + parte_c.split(" MG ")[1].strip()
+            mg_t_code = "MG " + parte_t.split(" MG ")[1].strip()
+            ok_c = _in_mg_range(gc, mg_c_code)
+            ok_t = _in_mg_range(gt, mg_t_code)
+            if ok_c is None or ok_t is None:
+                return None
+            return bool(ok_c and ok_t)
+        except Exception:
+            return None
+
+    for mg_code in ["MG 2-3", "MG 2-4", "MG 1-3", "MG 1-2"]:
+        if f" {mg_code} " in tip_str:
+            if tip_str.startswith(f"{sq_casa} "):
+                return _in_mg_range(gc, mg_code)
+            if tip_str.startswith(f"{sq_trasf} "):
+                return _in_mg_range(gt, mg_code)
+
     return None
 
 @st.cache_data(show_spinner=False)
@@ -482,6 +532,17 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
             if (gc + gt) > 2.5: p_over25 += p
             if gc > 0 and gt > 0: p_gg += p
 
+    # Probabilità Multigoal Casa (gc) e Ospite (gt) tramite Poisson
+    p_mg_c_1_2 = sum(poisson.pmf(k, gol_c) for k in [1, 2]) * 100.0 if gol_c > 0 else 0.0
+    p_mg_c_1_3 = sum(poisson.pmf(k, gol_c) for k in [1, 2, 3]) * 100.0 if gol_c > 0 else 0.0
+    p_mg_c_2_3 = sum(poisson.pmf(k, gol_c) for k in [2, 3]) * 100.0 if gol_c > 0 else 0.0
+    p_mg_c_2_4 = sum(poisson.pmf(k, gol_c) for k in [2, 3, 4]) * 100.0 if gol_c > 0 else 0.0
+
+    p_mg_t_1_2 = sum(poisson.pmf(k, gol_t) for k in [1, 2]) * 100.0 if gol_t > 0 else 0.0
+    p_mg_t_1_3 = sum(poisson.pmf(k, gol_t) for k in [1, 2, 3]) * 100.0 if gol_t > 0 else 0.0
+    p_mg_t_2_3 = sum(poisson.pmf(k, gol_t) for k in [2, 3]) * 100.0 if gol_t > 0 else 0.0
+    p_mg_t_2_4 = sum(poisson.pmf(k, gol_t) for k in [2, 3, 4]) * 100.0 if gol_t > 0 else 0.0
+
     tot_p = p1 + px + p2
     if tot_p > 0:
         p1, px, p2 = (p1 / tot_p) * 100, (px / tot_p) * 100, (p2 / tot_p) * 100
@@ -505,9 +566,10 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
 
     # Calcolo probabilità Falli (distribuzione di Poisson sui falli attesi)
     falli_tot = falli_c + falli_t
+    p_over225_falli = (1.0 - poisson.cdf(22, falli_tot)) * 100.0 if falli_tot > 0 else 0.0
     p_over245_falli = (1.0 - poisson.cdf(24, falli_tot)) * 100.0 if falli_tot > 0 else 0.0
     p_over265_falli = (1.0 - poisson.cdf(26, falli_tot)) * 100.0 if falli_tot > 0 else 0.0
-    p_over285_falli = (1.0 - poisson.cdf(28, falli_tot)) * 100.0 if falli_tot > 0 else 0.0
+    p_under225_falli = poisson.cdf(22, falli_tot) * 100.0 if falli_tot > 0 else 0.0
     p_under245_falli = poisson.cdf(24, falli_tot) * 100.0 if falli_tot > 0 else 0.0
     p_under265_falli = poisson.cdf(26, falli_tot) * 100.0 if falli_tot > 0 else 0.0
 
@@ -553,21 +615,75 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
         elif p_under45_amm >= 68:
             tips.append(f"Under 4.5 Ammonizioni ({p_under45_amm:.0f}%, attese {amm_tot:.1f})")
 
-    # Tip Falli Totali (soglie selettive su dati storici reali)
+    # Tip Falli Totali (linee bilanciate su dati storici reali)
     if falli_tot > 0:
-        if p_over285_falli >= 58:
-            tips.append(f"Over 28.5 Falli ({p_over285_falli:.0f}%, attesi {falli_tot:.1f})")
-        elif p_over265_falli >= 62:
+        if p_over265_falli >= 56:
             tips.append(f"Over 26.5 Falli ({p_over265_falli:.0f}%, attesi {falli_tot:.1f})")
-        elif p_under245_falli >= 62:
+        elif p_over245_falli >= 62:
+            tips.append(f"Over 24.5 Falli ({p_over245_falli:.0f}%, attesi {falli_tot:.1f})")
+        elif p_under225_falli >= 58:
+            tips.append(f"Under 22.5 Falli ({p_under225_falli:.0f}%, attesi {falli_tot:.1f})")
+        elif p_under245_falli >= 66:
             tips.append(f"Under 24.5 Falli ({p_under245_falli:.0f}%, attesi {falli_tot:.1f})")
-        elif p_under265_falli >= 66:
-            tips.append(f"Under 26.5 Falli ({p_under265_falli:.0f}%, attesi {falli_tot:.1f})")
+
+    # Tip Falli Singola Squadra (Casa e Trasferta)
+    if falli_c > 0:
+        p_c_ov135_f = (1.0 - poisson.cdf(13, falli_c)) * 100.0
+        p_c_ov125_f = (1.0 - poisson.cdf(12, falli_c)) * 100.0
+        p_c_un115_f = poisson.cdf(11, falli_c) * 100.0
+        if falli_c >= 13.5 and p_c_ov135_f >= 56:
+            tips.append(f"{sq_casa} Ov 13.5 Falli ({p_c_ov135_f:.0f}%, attesi {falli_c:.1f})")
+        elif falli_c >= 12.8 and p_c_ov125_f >= 58:
+            tips.append(f"{sq_casa} Ov 12.5 Falli ({p_c_ov125_f:.0f}%, attesi {falli_c:.1f})")
+        elif falli_c <= 11.2 and p_c_un115_f >= 60:
+            tips.append(f"{sq_casa} Un 11.5 Falli ({p_c_un115_f:.0f}%, attesi {falli_c:.1f})")
+
+    if falli_t > 0:
+        p_t_ov135_f = (1.0 - poisson.cdf(13, falli_t)) * 100.0
+        p_t_ov125_f = (1.0 - poisson.cdf(12, falli_t)) * 100.0
+        p_t_un115_f = poisson.cdf(11, falli_t) * 100.0
+        if falli_t >= 13.5 and p_t_ov135_f >= 56:
+            tips.append(f"{sq_trasf} Ov 13.5 Falli ({p_t_ov135_f:.0f}%, attesi {falli_t:.1f})")
+        elif falli_t >= 12.8 and p_t_ov125_f >= 58:
+            tips.append(f"{sq_trasf} Ov 12.5 Falli ({p_t_ov125_f:.0f}%, attesi {falli_t:.1f})")
+        elif falli_t <= 11.2 and p_t_un115_f >= 60:
+            tips.append(f"{sq_trasf} Un 11.5 Falli ({p_t_un115_f:.0f}%, attesi {falli_t:.1f})")
 
     if tiri_c >= 14.5: tips.append(f"{sq_casa} Ov {np.floor(tiri_c - 1.5):.1f} Tiri")
     if tiri_t >= 13.5: tips.append(f"{sq_trasf} Ov {np.floor(tiri_t - 1.5):.1f} Tiri")
     if porta_c >= 5.0: tips.append(f"{sq_casa} Ov {np.floor(porta_c - 1.0):.1f} Tiri Porta")
     if porta_t >= 4.5: tips.append(f"{sq_trasf} Ov {np.floor(porta_t - 1.0):.1f} Tiri Porta")
+
+    # Multigoal Casa e Ospite nei consigliati (selezioniamo la fascia più probabile e sensata per squadra)
+    mg_c_candidati = [
+        ("MG 2-3", p_mg_c_2_3, 52.0),
+        ("MG 2-4", p_mg_c_2_4, 62.0),
+        ("MG 1-3", p_mg_c_1_3, 66.0),
+        ("MG 1-2", p_mg_c_1_2, 60.0),
+    ]
+    mg_c_scelti = [(lbl, prob) for lbl, prob, soglia in mg_c_candidati if prob >= soglia]
+    if mg_c_scelti:
+        miglior_c = max(mg_c_scelti, key=lambda x: x[1])
+        tips.append(f"{sq_casa} {miglior_c[0]} ({miglior_c[1]:.0f}%)")
+
+    mg_t_candidati = [
+        ("MG 2-3", p_mg_t_2_3, 52.0),
+        ("MG 2-4", p_mg_t_2_4, 62.0),
+        ("MG 1-3", p_mg_t_1_3, 66.0),
+        ("MG 1-2", p_mg_t_1_2, 60.0),
+    ]
+    mg_t_scelti = [(lbl, prob) for lbl, prob, soglia in mg_t_candidati if prob >= soglia]
+    if mg_t_scelti:
+        miglior_t = max(mg_t_scelti, key=lambda x: x[1])
+        tips.append(f"{sq_trasf} {miglior_t[0]} ({miglior_t[1]:.0f}%)")
+
+    # Combo Multigoal Casa + Ospite quando entrambe le squadre hanno una fascia forte
+    if mg_c_scelti and mg_t_scelti:
+        miglior_c = max(mg_c_scelti, key=lambda x: x[1])
+        miglior_t = max(mg_t_scelti, key=lambda x: x[1])
+        p_combo_mg = (miglior_c[1] / 100.0) * (miglior_t[1] / 100.0) * 100.0
+        if p_combo_mg >= 34.0:
+            tips.append(f"Combo MG: {sq_casa} {miglior_c[0]} + {sq_trasf} {miglior_t[0]} ({p_combo_mg:.0f}%)")
 
     if not tips:
         tips.append(f"Equilibrata (RE: {risultati_esatti[0][0]})")
@@ -591,9 +707,10 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
         'p_under45_amm': p_under45_amm,
         'falli_c': falli_c, 'falli_t': falli_t,
         'falli_tot': falli_tot,
+        'p_over225_falli': p_over225_falli,
         'p_over245_falli': p_over245_falli,
         'p_over265_falli': p_over265_falli,
-        'p_over285_falli': p_over285_falli,
+        'p_under225_falli': p_under225_falli,
         'p_under245_falli': p_under245_falli,
         'p_under265_falli': p_under265_falli,
         'p1': p1, 'px': px, 'p2': p2,
