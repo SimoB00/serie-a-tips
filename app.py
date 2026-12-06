@@ -335,7 +335,7 @@ sezione_prossime, sezione_singola = st.tabs(["📅 Prossime Partite Serie A (Aut
 if "giornata_personalizzata" not in st.session_state:
     st.session_state.giornata_personalizzata = []
 
-prossime_auto = scarica_prossime_partite(giorni_indietro=3, giorni_avanti=25)
+prossime_auto = scarica_prossime_partite(giorni_indietro=7, giorni_avanti=30)
 
 # Unisci partite personalizzate aggiunte dall'utente + partite automatiche evitando duplicati
 partite_combinate = []
@@ -357,7 +357,8 @@ lista_scelta = squadre_recenti + [s for s in tutte_squadre if s not in squadre_r
 
 with sezione_prossime:
     st.subheader("🗓️ Partite della Giornata & Prossimi Turni")
-    with st.expander("➕ Aggiungi manualmente una partita o tutta la giornata (es. Giornata 14, 15...)"):
+    with st.expander("➕ Aggiungi manualmente una partita o tutta la giornata (es. Giornata 14, 15...)", expanded=False):
+        st.markdown("**Caricamento rapido a blocchi o singola partita:**")
         col_a1, col_a2, col_a3, col_a4 = st.columns([2, 2, 1.5, 1.5])
         with col_a1:
             add_casa = st.selectbox("Casa", lista_scelta, key="add_casa_box")
@@ -385,6 +386,44 @@ with sezione_prossime:
             if st.session_state.giornata_personalizzata and st.button("🗑️ Svuota aggiunte manuali", use_container_width=True):
                 st.session_state.giornata_personalizzata = []
                 st.rerun()
+
+        st.divider()
+        st.markdown("**Oppure incolla più partite insieme (una per riga, es. `Inter - Milan`):**")
+        testo_giornata = st.text_area(
+            "Elenco partite giornata",
+            placeholder="Inter - Milan\nNapoli - Roma\nJuventus - Atalanta",
+            height=110,
+            label_visibility="collapsed"
+        )
+        if st.button("📥 Importa tutte le righe incollate", use_container_width=True):
+            aggiunte = 0
+            for riga in testo_giornata.splitlines():
+                riga_pulita = riga.strip()
+                if not riga_pulita:
+                    continue
+                sep = None
+                for candidato in [" vs ", " - ", " – ", " — ", ";", ","]:
+                    if candidato in riga_pulita:
+                        sep = candidato
+                        break
+                if sep:
+                    parti = riga_pulita.split(sep, 1)
+                    c_norm = normalizza_squadra(parti[0])
+                    t_norm = normalizza_squadra(parti[1])
+                    if c_norm and t_norm and c_norm != t_norm:
+                        st.session_state.giornata_personalizzata.append({
+                            "Data": add_data,
+                            "Ora": add_ora,
+                            "Casa": c_norm,
+                            "Trasferta": t_norm,
+                            "Stato": "📌 Giornata"
+                        })
+                        aggiunte += 1
+            if aggiunte > 0:
+                st.success(f"Aggiunte {aggiunte} partite!")
+                st.rerun()
+            else:
+                st.warning("Nessuna riga valida trovata. Usa il formato `Casa - Trasferta` (una partita per riga).")
 
     if partite_combinate:
         righe_tab = []
