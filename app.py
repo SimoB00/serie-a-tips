@@ -456,6 +456,14 @@ def valuta_tip_su_match(tip_str, gc, gt, hs, ast_shots, hst, ast_ot, hc_ang, ac_
                 return bool((lc <= int(val_c) <= hc) and (lt <= int(val_t) <= ht))
         return None
 
+    m_mg_tot = re.search(r"^Match\s+(MG\s+[0-9]-[0-9])\b", tip_clean)
+    if m_mg_tot:
+        mg_code = m_mg_tot.group(1)
+        intervalli_tot = {"MG 1-3": (1, 3), "MG 2-4": (2, 4), "MG 2-5": (2, 5)}
+        if mg_code in intervalli_tot:
+            lo, hi = intervalli_tot[mg_code]
+            return bool(lo <= int(tot_gol) <= hi)
+
     m_mg_sq = re.search(r"\b(MG\s+[0-9]-[0-9])\b", tip_clean)
     if m_mg_sq:
         mg_code = m_mg_sq.group(1)
@@ -564,6 +572,17 @@ def calcola_backtest_stagione(df_storico_json, stagione_target, lambda_val, max_
     righe_esito = []
     tot_tip = 0
     tip_presi = 0
+    brier_terms = []
+    mercati_stats = {}
+
+    def _reg_mercato(nome_m, ok_bool):
+        if ok_bool is None:
+            return
+        if nome_m not in mercati_stats:
+            mercati_stats[nome_m] = [0, 0]
+        mercati_stats[nome_m][1] += 1
+        if ok_bool:
+            mercati_stats[nome_m][0] += 1
 
     for idx_match in target_rows.index:
         row = valid_full.loc[idx_match]
@@ -582,6 +601,14 @@ def calcola_backtest_stagione(df_storico_json, stagione_target, lambda_val, max_
 
         gc = float(row['Gol_Casa'])
         gt = float(row['Gol_Trasferta'])
+        if gc > gt:
+            y1, yx, y2 = 1.0, 0.0, 0.0
+        elif gc == gt:
+            y1, yx, y2 = 0.0, 1.0, 0.0
+        else:
+            y1, yx, y2 = 0.0, 0.0, 1.0
+        brier_m = (((res_m['p1'] / 100.0) - y1) ** 2 + ((res_m['px'] / 100.0) - yx) ** 2 + ((res_m['p2'] / 100.0) - y2) ** 2) / 3.0
+        brier_terms.append(brier_m)
         hs = float(row['Tiri_Totali_Casa']) if pd.notna(row.get('Tiri_Totali_Casa')) else np.nan
         as_shots = float(row['Tiri_Totali_Trasferta']) if pd.notna(row.get('Tiri_Totali_Trasferta')) else np.nan
         hst = float(row['Tiri_In_Porta_Casa']) if pd.notna(row.get('Tiri_In_Porta_Casa')) else np.nan
@@ -596,6 +623,23 @@ def calcola_backtest_stagione(df_storico_json, stagione_target, lambda_val, max_
         valutazioni = []
         for t in res_m['tips']:
             esito_t = valuta_tip_su_match(t, gc, gt, hs, as_shots, hst, ast_ot, hc_ang, ac_ang, hc_amm, ac_amm, hc_falli, ac_falli, sq_c, sq_t)
+            if re.match(r"^(1|2|1X|X2)\b", t.strip()):
+                cat_m = "Esito / Doppia Chance"
+            elif re.match(r"^(Over|Under)\s+2\.5\b|^GG\b", t.strip()):
+                cat_m = "Gol / Over-Under / GG"
+            elif "MG " in t:
+                cat_m = "Multigol"
+            elif "Angoli" in t:
+                cat_m = "Angoli"
+            elif "Ammonizioni" in t:
+                cat_m = "Ammonizioni"
+            elif "Falli" in t:
+                cat_m = "Falli"
+            elif "Tiri" in t:
+                cat_m = "Tiri"
+            else:
+                cat_m = "Altro"
+            _reg_mercato(cat_m, esito_t)
             if esito_t is True:
                 tot_tip += 1
                 tip_presi += 1
@@ -618,7 +662,71 @@ def calcola_backtest_stagione(df_storico_json, stagione_target, lambda_val, max_
 
     righe_esito.reverse()
     win_rate = (tip_presi / tot_tip * 100) if tot_tip > 0 else 0.0
-    return pd.DataFrame(righe_esito), tot_tip, tip_presi, win_rate
+    brier_score = float(np.mean(brier_terms)) if brier_terms else np.nan
+    righe_mercati = []
+    for m_nome, (ok_cnt, tot_cnt) in sorted(mercati_stats.items(), key=lambda item: item[1][1], reverse=True):
+        righe_mercati.append({
+            "Mercato": m_nome,
+            "Presi": ok_cnt,
+            "Valutati": tot_cnt,
+            "% Successo": f"{(ok_cnt / tot_cnt * 100.0):.1f}%" if tot_cnt > 0 else "-"
+        })
+    return pd.DataFrame(righe_esito), tot_tip, tip_presi, win_rate, brier_score, pd.DataFrame(righe_mercati)
+
+
+def _nbinom_pmf(k, mu, r):
+    if mu <= 0:
+        return 1.0 if k == 0 else 0.0
+    if r <= 0 or np.isinf(r):
+        return float(poisson.pmf(k, mu))
+    p = r / (r + mu)
+    q = max(0.0, 1.0 - p)
+    from math import lgamma, exp, log
+    log_pmf = lgamma(k + r) - lgamma(r) - lgamma(k + 1) + r * log(p) + (k * log(q) if k > 0 else 0.0)
+    return float(min(1.0, max(0.0, exp(log_pmf))))
+
+def _nbinom_cdf(k, mu, r):
+    if k < 0:
+        return 0.0
+    if mu <= 0:
+        return 1.0
+    if r <= 0 or np.isinf(r):
+        return float(poisson.cdf(k, mu))
+    return float(min(1.0, sum(_nbinom_pmf(i, mu, r) for i in range(int(k) + 1))))
+
+def _prob_over_stat(mu, soglia, disp_ratio=1.0):
+    if mu is None or np.isnan(mu) or mu <= 0:
+        return 0.0
+    k_int = int(np.floor(soglia))
+    if disp_ratio <= 1.05:
+        return float((1.0 - poisson.cdf(k_int, mu)) * 100.0)
+    r = max(0.8, mu / max(0.15, disp_ratio - 1.0))
+    return float((1.0 - _nbinom_cdf(k_int, mu, r)) * 100.0)
+
+def _prob_under_stat(mu, soglia, disp_ratio=1.0):
+    if mu is None or np.isnan(mu) or mu <= 0:
+        return 0.0
+    k_int = int(np.floor(soglia - 1e-9))
+    if disp_ratio <= 1.05:
+        return float(poisson.cdf(k_int, mu) * 100.0)
+    r = max(0.8, mu / max(0.15, disp_ratio - 1.0))
+    return float(_nbinom_cdf(k_int, mu, r) * 100.0)
+
+def _forma_ruolo_pct(df_sub, squadra, ruolo, ultimi_n=6):
+    if ruolo == "casa":
+        sub = df_sub[df_sub['Squadra_Casa'] == squadra].tail(ultimi_n)
+        if sub.empty:
+            return 50.0, 0
+        pts = np.where(sub['Gol_Casa'] > sub['Gol_Trasferta'], 1.0,
+              np.where(sub['Gol_Casa'] == sub['Gol_Trasferta'], 0.35, 0.0))
+    else:
+        sub = df_sub[df_sub['Squadra_Trasferta'] == squadra].tail(ultimi_n)
+        if sub.empty:
+            return 50.0, 0
+        pts = np.where(sub['Gol_Trasferta'] > sub['Gol_Casa'], 1.0,
+              np.where(sub['Gol_Trasferta'] == sub['Gol_Casa'], 0.35, 0.0))
+    w = np.linspace(0.6, 1.0, len(pts))
+    return float(np.sum(pts * w) / np.sum(w) * 100.0), int(len(pts))
 
 def media_pesata(valori, pesi):
     mask = ~np.isnan(valori) & ~np.isnan(pesi)
@@ -627,7 +735,12 @@ def media_pesata(valori, pesi):
     return float(np.sum(valori[mask] * pesi[mask]) / np.sum(pesi[mask]))
 
 def analizza_match(df_tiri, sq_casa, sq_trasf):
-    def calcola_atteso(col_casa, col_trasf):
+    forma_c_pct, n_fc = _forma_ruolo_pct(df_tiri, sq_casa, "casa", ultimi_n=6)
+    forma_t_pct, n_ft = _forma_ruolo_pct(df_tiri, sq_trasf, "trasferta", ultimi_n=6)
+    fatt_forma_c = 1.0 + (((forma_c_pct - 50.0) / 100.0) * 0.10) if n_fc >= 3 else 1.0
+    fatt_forma_t = 1.0 + (((forma_t_pct - 50.0) / 100.0) * 0.10) if n_ft >= 3 else 1.0
+
+    def calcola_atteso(col_casa, col_trasf, prior_peso=4.0, mult_c=1.0, mult_t=1.0):
         if col_casa not in df_tiri.columns or col_trasf not in df_tiri.columns:
             return 0.0, 0.0
         sub = df_tiri.dropna(subset=[col_casa, col_trasf])
@@ -638,21 +751,38 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
         c_rows = sub[sub['Squadra_Casa'] == sq_casa]
         t_rows = sub[sub['Squadra_Trasferta'] == sq_trasf]
         if len(c_rows) == 0 or len(t_rows) == 0 or m_c == 0 or m_t == 0:
-            return m_c, m_t
-        att_c = media_pesata(c_rows[col_casa].values, c_rows['Peso'].values) / m_c
-        dif_t = media_pesata(t_rows[col_casa].values, t_rows['Peso'].values) / m_c
-        att_t = media_pesata(t_rows[col_trasf].values, t_rows['Peso'].values) / m_t
-        dif_c = media_pesata(c_rows[col_trasf].values, c_rows['Peso'].values) / m_t
-        return att_c * dif_t * m_c, att_t * dif_c * m_t
+            return max(0.05, m_c * mult_c), max(0.05, m_t * mult_t)
 
-    gol_c, gol_t = calcola_atteso('Gol_Casa', 'Gol_Trasferta')
-    tiri_c, tiri_t = calcola_atteso('Tiri_Totali_Casa', 'Tiri_Totali_Trasferta')
-    porta_c, porta_t = calcola_atteso('Tiri_In_Porta_Casa', 'Tiri_In_Porta_Trasferta')
-    angoli_c, angoli_t = calcola_atteso('Angoli_Casa', 'Angoli_Trasferta')
-    amm_c, amm_t = calcola_atteso('Ammonizioni_Casa', 'Ammonizioni_Trasferta')
-    falli_c, falli_t = calcola_atteso('Falli_Casa', 'Falli_Trasferta')
+        w_ac = float(np.sum(c_rows['Peso'].values))
+        w_dt = float(np.sum(t_rows['Peso'].values))
+        w_at = float(np.sum(t_rows['Peso'].values))
+        w_dc = float(np.sum(c_rows['Peso'].values))
+
+        raw_att_c = media_pesata(c_rows[col_casa].values, c_rows['Peso'].values) / m_c
+        raw_dif_t = media_pesata(t_rows[col_casa].values, t_rows['Peso'].values) / m_c
+        raw_att_t = media_pesata(t_rows[col_trasf].values, t_rows['Peso'].values) / m_t
+        raw_dif_c = media_pesata(c_rows[col_trasf].values, c_rows['Peso'].values) / m_t
+
+        att_c = (w_ac * raw_att_c + prior_peso * 1.0) / (w_ac + prior_peso)
+        dif_t = (w_dt * raw_dif_t + prior_peso * 1.0) / (w_dt + prior_peso)
+        att_t = (w_at * raw_att_t + prior_peso * 1.0) / (w_at + prior_peso)
+        dif_c = (w_dc * raw_dif_c + prior_peso * 1.0) / (w_dc + prior_peso)
+
+        val_c = max(0.05, att_c * dif_t * m_c * mult_c)
+        val_t = max(0.05, att_t * dif_c * m_t * mult_t)
+        return val_c, val_t
+
+    gol_c, gol_t = calcola_atteso('Gol_Casa', 'Gol_Trasferta', prior_peso=4.5, mult_c=fatt_forma_c, mult_t=fatt_forma_t)
+    tiri_c, tiri_t = calcola_atteso('Tiri_Totali_Casa', 'Tiri_Totali_Trasferta', prior_peso=4.0)
+    porta_c, porta_t = calcola_atteso('Tiri_In_Porta_Casa', 'Tiri_In_Porta_Trasferta', prior_peso=4.0)
+    angoli_c, angoli_t = calcola_atteso('Angoli_Casa', 'Angoli_Trasferta', prior_peso=4.0)
+    amm_c, amm_t = calcola_atteso('Ammonizioni_Casa', 'Ammonizioni_Trasferta', prior_peso=5.0)
+    falli_c, falli_t = calcola_atteso('Falli_Casa', 'Falli_Trasferta', prior_peso=4.0)
 
     p1, px, p2, p_over25, p_gg = 0.0, 0.0, 0.0, 0.0, 0.0
+    p_mg_tot_2_4 = 0.0
+    p_mg_tot_2_5 = 0.0
+    p_mg_tot_1_3 = 0.0
     risultati_esatti = []
     for gc in range(9):
         for gt in range(9):
@@ -661,8 +791,12 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
             if gc > gt: p1 += p
             elif gc == gt: px += p
             else: p2 += p
-            if (gc + gt) > 2.5: p_over25 += p
+            tot_g = gc + gt
+            if tot_g > 2.5: p_over25 += p
             if gc > 0 and gt > 0: p_gg += p
+            if 2 <= tot_g <= 4: p_mg_tot_2_4 += p
+            if 2 <= tot_g <= 5: p_mg_tot_2_5 += p
+            if 1 <= tot_g <= 3: p_mg_tot_1_3 += p
 
     p_mg_c_1_2 = sum(poisson.pmf(k, gol_c) for k in [1, 2]) * 100.0 if gol_c > 0 else 0.0
     p_mg_c_1_3 = sum(poisson.pmf(k, gol_c) for k in [1, 2, 3]) * 100.0 if gol_c > 0 else 0.0
@@ -678,28 +812,29 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
     if tot_p > 0:
         p1, px, p2 = (p1 / tot_p) * 100, (px / tot_p) * 100, (p2 / tot_p) * 100
     p_over25, p_gg = p_over25 * 100, p_gg * 100
+    p_mg_tot_2_4, p_mg_tot_2_5, p_mg_tot_1_3 = p_mg_tot_2_4 * 100, p_mg_tot_2_5 * 100, p_mg_tot_1_3 * 100
     risultati_esatti.sort(key=lambda x: x[1], reverse=True)
 
     angoli_tot = angoli_c + angoli_t
-    p_over95_ang = (1.0 - poisson.cdf(9, angoli_tot)) * 100.0 if angoli_tot > 0 else 0.0
-    p_over105_ang = (1.0 - poisson.cdf(10, angoli_tot)) * 100.0 if angoli_tot > 0 else 0.0
-    p_under85_ang = poisson.cdf(8, angoli_tot) * 100.0 if angoli_tot > 0 else 0.0
-    p_under95_ang = poisson.cdf(9, angoli_tot) * 100.0 if angoli_tot > 0 else 0.0
+    p_over95_ang = _prob_over_stat(angoli_tot, 9.5, disp_ratio=1.18)
+    p_over105_ang = _prob_over_stat(angoli_tot, 10.5, disp_ratio=1.18)
+    p_under85_ang = _prob_under_stat(angoli_tot, 8.5, disp_ratio=1.18)
+    p_under95_ang = _prob_under_stat(angoli_tot, 9.5, disp_ratio=1.18)
 
     amm_tot = amm_c + amm_t
-    p_over35_amm = (1.0 - poisson.cdf(3, amm_tot)) * 100.0 if amm_tot > 0 else 0.0
-    p_over45_amm = (1.0 - poisson.cdf(4, amm_tot)) * 100.0 if amm_tot > 0 else 0.0
-    p_over55_amm = (1.0 - poisson.cdf(5, amm_tot)) * 100.0 if amm_tot > 0 else 0.0
-    p_under35_amm = poisson.cdf(3, amm_tot) * 100.0 if amm_tot > 0 else 0.0
-    p_under45_amm = poisson.cdf(4, amm_tot) * 100.0 if amm_tot > 0 else 0.0
+    p_over35_amm = _prob_over_stat(amm_tot, 3.5, disp_ratio=1.0)
+    p_over45_amm = _prob_over_stat(amm_tot, 4.5, disp_ratio=1.0)
+    p_over55_amm = _prob_over_stat(amm_tot, 5.5, disp_ratio=1.0)
+    p_under35_amm = _prob_under_stat(amm_tot, 3.5, disp_ratio=1.0)
+    p_under45_amm = _prob_under_stat(amm_tot, 4.5, disp_ratio=1.0)
 
     falli_tot = falli_c + falli_t
-    p_over225_falli = (1.0 - poisson.cdf(22, falli_tot)) * 100.0 if falli_tot > 0 else 0.0
-    p_over245_falli = (1.0 - poisson.cdf(24, falli_tot)) * 100.0 if falli_tot > 0 else 0.0
-    p_over265_falli = (1.0 - poisson.cdf(26, falli_tot)) * 100.0 if falli_tot > 0 else 0.0
-    p_under225_falli = poisson.cdf(22, falli_tot) * 100.0 if falli_tot > 0 else 0.0
-    p_under245_falli = poisson.cdf(24, falli_tot) * 100.0 if falli_tot > 0 else 0.0
-    p_under265_falli = poisson.cdf(26, falli_tot) * 100.0 if falli_tot > 0 else 0.0
+    p_over225_falli = _prob_over_stat(falli_tot, 22.5, disp_ratio=2.25)
+    p_over245_falli = _prob_over_stat(falli_tot, 24.5, disp_ratio=2.25)
+    p_over265_falli = _prob_over_stat(falli_tot, 26.5, disp_ratio=2.25)
+    p_under225_falli = _prob_under_stat(falli_tot, 22.5, disp_ratio=2.25)
+    p_under245_falli = _prob_under_stat(falli_tot, 24.5, disp_ratio=2.25)
+    p_under265_falli = _prob_under_stat(falli_tot, 26.5, disp_ratio=2.25)
 
     tips = []
     if p1 >= 55: tips.append(f"1 ({p1:.0f}%)")
@@ -707,10 +842,23 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
     elif (p1 + px) >= 75: tips.append(f"1X ({p1+px:.0f}%)")
     elif (p2 + px) >= 75: tips.append(f"X2 ({p2+px:.0f}%)")
 
-    if p_over25 >= 58: tips.append(f"Over 2.5 ({p_over25:.0f}%)")
-    elif p_over25 <= 42: tips.append(f"Under 2.5 ({100-p_over25:.0f}%)")
+    gol_tot_att = gol_c + gol_t
+    if p_over25 >= 58 and gol_tot_att >= 2.55:
+        tips.append(f"Over 2.5 ({p_over25:.0f}%, xG {gol_tot_att:.2f})")
+    elif p_over25 <= 42 and gol_tot_att <= 2.65:
+        tips.append(f"Under 2.5 ({100-p_over25:.0f}%, xG {gol_tot_att:.2f})")
 
     if p_gg >= 58: tips.append(f"GG ({p_gg:.0f}%)")
+
+    mg_tot_candidati = [
+        ("MG 2-4", p_mg_tot_2_4, 58.0),
+        ("MG 2-5", p_mg_tot_2_5, 66.0),
+        ("MG 1-3", p_mg_tot_1_3, 56.0),
+    ]
+    mg_tot_scelti = [(lbl, prob) for lbl, prob, soglia in mg_tot_candidati if prob >= soglia]
+    if mg_tot_scelti:
+        miglior_tot = max(mg_tot_scelti, key=lambda x: x[1])
+        tips.append(f"Match {miglior_tot[0]} ({miglior_tot[1]:.0f}%)")
 
     if angoli_tot > 0:
         if p_over105_ang >= 54:
@@ -723,11 +871,11 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
             tips.append(f"Under 9.5 Angoli ({p_under95_ang:.0f}%, attesi {angoli_tot:.1f})")
 
     if angoli_c >= 6.0:
-        p_c_ov55 = (1.0 - poisson.cdf(5, angoli_c)) * 100.0
+        p_c_ov55 = _prob_over_stat(angoli_c, 5.5, disp_ratio=1.18)
         if p_c_ov55 >= 58:
             tips.append(f"{sq_casa} Ov 5.5 Angoli ({p_c_ov55:.0f}%)")
     if angoli_t >= 5.2:
-        p_t_ov45 = (1.0 - poisson.cdf(4, angoli_t)) * 100.0
+        p_t_ov45 = _prob_over_stat(angoli_t, 4.5, disp_ratio=1.18)
         if p_t_ov45 >= 58:
             tips.append(f"{sq_trasf} Ov 4.5 Angoli ({p_t_ov45:.0f}%)")
 
@@ -752,9 +900,9 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
             tips.append(f"Under 24.5 Falli ({p_under245_falli:.0f}%, attesi {falli_tot:.1f})")
 
     if falli_c > 0:
-        p_c_ov135_f = (1.0 - poisson.cdf(13, falli_c)) * 100.0
-        p_c_ov125_f = (1.0 - poisson.cdf(12, falli_c)) * 100.0
-        p_c_un115_f = poisson.cdf(11, falli_c) * 100.0
+        p_c_ov135_f = _prob_over_stat(falli_c, 13.5, disp_ratio=2.25)
+        p_c_ov125_f = _prob_over_stat(falli_c, 12.5, disp_ratio=2.25)
+        p_c_un115_f = _prob_under_stat(falli_c, 11.5, disp_ratio=2.25)
         if falli_c >= 13.5 and p_c_ov135_f >= 56:
             tips.append(f"{sq_casa} Ov 13.5 Falli ({p_c_ov135_f:.0f}%, attesi {falli_c:.1f})")
         elif falli_c >= 12.8 and p_c_ov125_f >= 58:
@@ -763,9 +911,9 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
             tips.append(f"{sq_casa} Un 11.5 Falli ({p_c_un115_f:.0f}%, attesi {falli_c:.1f})")
 
     if falli_t > 0:
-        p_t_ov135_f = (1.0 - poisson.cdf(13, falli_t)) * 100.0
-        p_t_ov125_f = (1.0 - poisson.cdf(12, falli_t)) * 100.0
-        p_t_un115_f = poisson.cdf(11, falli_t) * 100.0
+        p_t_ov135_f = _prob_over_stat(falli_t, 13.5, disp_ratio=2.25)
+        p_t_ov125_f = _prob_over_stat(falli_t, 12.5, disp_ratio=2.25)
+        p_t_un115_f = _prob_under_stat(falli_t, 11.5, disp_ratio=2.25)
         if falli_t >= 13.5 and p_t_ov135_f >= 56:
             tips.append(f"{sq_trasf} Ov 13.5 Falli ({p_t_ov135_f:.0f}%, attesi {falli_t:.1f})")
         elif falli_t >= 12.8 and p_t_ov125_f >= 58:
@@ -812,6 +960,8 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
 
     return {
         'gol_c': gol_c, 'gol_t': gol_t,
+        'forma_c_pct': forma_c_pct, 'forma_t_pct': forma_t_pct,
+        'p_mg_tot_2_4': p_mg_tot_2_4, 'p_mg_tot_2_5': p_mg_tot_2_5, 'p_mg_tot_1_3': p_mg_tot_1_3,
         'tiri_c': tiri_c, 'tiri_t': tiri_t,
         'porta_c': porta_c, 'porta_t': porta_t,
         'angoli_c': angoli_c, 'angoli_t': angoli_t,
@@ -1027,10 +1177,10 @@ with sezione_singola:
     with col_g2:
         st.subheader("📋 Riepilogo Numerico")
         df_riepilogo = pd.DataFrame({
-            "Statistica": ["Gol Attesi", "Tiri Totali", "Tiri in Porta", "Calci d'Angolo", "Ammonizioni", "Falli"],
-            sq_casa: [f"{gol_c:.2f}", f"{tiri_c:.1f}", f"{porta_c:.1f}", f"{angoli_c:.1f}", f"{amm_c:.1f}", f"{falli_c:.1f}"],
-            sq_trasf: [f"{gol_t:.2f}", f"{tiri_t:.1f}", f"{porta_t:.1f}", f"{angoli_t:.1f}", f"{amm_t:.1f}", f"{falli_t:.1f}"],
-            "Somma": [f"{gol_c+gol_t:.2f}", f"{tiri_c+tiri_t:.1f}", f"{porta_c+porta_t:.1f}", f"{angoli_c+angoli_t:.1f}", f"{amm_c+amm_t:.1f}", f"{falli_c+falli_t:.1f}"]
+            "Statistica": ["Gol Attesi", "Forma Ruolo (Ult. 6)", "Tiri Totali", "Tiri in Porta", "Calci d'Angolo", "Ammonizioni", "Falli"],
+            sq_casa: [f"{gol_c:.2f}", f"{res['forma_c_pct']:.0f}%", f"{tiri_c:.1f}", f"{porta_c:.1f}", f"{angoli_c:.1f}", f"{amm_c:.1f}", f"{falli_c:.1f}"],
+            sq_trasf: [f"{gol_t:.2f}", f"{res['forma_t_pct']:.0f}%", f"{tiri_t:.1f}", f"{porta_t:.1f}", f"{angoli_t:.1f}", f"{amm_t:.1f}", f"{falli_t:.1f}"],
+            "Somma": [f"{gol_c+gol_t:.2f}", f"MG 2-4: {res['p_mg_tot_2_4']:.0f}%", f"{tiri_c+tiri_t:.1f}", f"{porta_c+porta_t:.1f}", f"{angoli_c+angoli_t:.1f}", f"{amm_c+amm_t:.1f}", f"{falli_c+falli_t:.1f}"]
         })
         st.dataframe(df_riepilogo, hide_index=True, use_container_width=True)
         st.info(f"**Top 3 Risultati Esatti:** {risultati_esatti[0][0]} ({risultati_esatti[0][1]*100:.1f}%), {risultati_esatti[1][0]} ({risultati_esatti[1][1]*100:.1f}%), {risultati_esatti[2][0]} ({risultati_esatti[2][1]*100:.1f}%)")
@@ -1077,7 +1227,7 @@ with sezione_verifica:
     giocate_rec_json = pd.DataFrame(partite_giocate_recenti).to_json() if partite_giocate_recenti else None
 
     with st.spinner("Calcolo verifica storica in corso..."):
-        df_ver, tot_t, presi_t, perc_t = calcola_backtest_stagione(
+        df_ver, tot_t, presi_t, perc_t, brier_t, df_mercati = calcola_backtest_stagione(
             df_json_cache,
             st_scelta,
             lambda_decay,
@@ -1085,10 +1235,15 @@ with sezione_verifica:
             partite_giocate_recenti_json=giocate_rec_json
         )
 
-    m1, m2, m3 = st.columns(3)
+    m1, m2, m3, m4 = st.columns(4)
     m1.metric("Tip Valutati", tot_t)
     m2.metric("Tip Andati a Segno", presi_t)
     m3.metric("Percentuale Successo", f"{perc_t:.1f}%")
+    m4.metric("Brier Score (più basso = meglio)", f"{brier_t:.3f}" if pd.notna(brier_t) else "-")
+
+    if not df_mercati.empty:
+        with st.expander("📊 Dettaglio Successo per Mercato", expanded=False):
+            st.dataframe(df_mercati, hide_index=True, use_container_width=True)
 
     if not df_ver.empty:
         st.dataframe(df_ver, hide_index=True, use_container_width=True)
