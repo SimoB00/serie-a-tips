@@ -37,6 +37,24 @@ st.markdown("""
         display: inline-block;
         margin: 4px;
     }
+    .bet-builder-box {
+        background: linear-gradient(135deg, #182232 0%, #1E293B 100%);
+        border: 1px solid #38BDF8;
+        border-radius: 12px;
+        padding: 16px 20px;
+        margin-top: 8px;
+        margin-bottom: 12px;
+    }
+    .bb-leg {
+        background-color: #0F172A;
+        color: #7DD3FC;
+        padding: 7px 13px;
+        border-radius: 8px;
+        font-weight: 600;
+        border: 1px solid #0284C7;
+        display: inline-block;
+        margin: 4px 6px 4px 0;
+    }
 </style>
 """, unsafe_allow_html=True)
 
@@ -734,7 +752,138 @@ def media_pesata(valori, pesi):
         return 0.0
     return float(np.sum(valori[mask] * pesi[mask]) / np.sum(pesi[mask]))
 
-def analizza_match(df_tiri, sq_casa, sq_trasf):
+
+def _costruisci_bet_builder(sq_casa, sq_trasf, gol_c, gol_t, p1, px, p2, p_over25, p_gg,
+                            p_mg_tot_2_4, p_mg_tot_2_5, p_mg_tot_1_3,
+                            p_mg_c_1_2, p_mg_c_1_3, p_mg_c_2_3, p_mg_c_2_4,
+                            p_mg_t_1_2, p_mg_t_1_3, p_mg_t_2_3, p_mg_t_2_4,
+                            angoli_c, angoli_t, angoli_tot,
+                            p_over95_ang, p_over105_ang, p_under85_ang, p_under95_ang,
+                            amm_tot, p_over35_amm, p_over45_amm, p_under35_amm, p_under45_amm,
+                            falli_c, falli_t, falli_tot,
+                            p_over225_falli, p_over245_falli, p_under225_falli, p_under245_falli,
+                            tiri_c, tiri_t, porta_c, porta_t, min_prob_leg=70.0):
+    """Seleziona le 2 giocate più probabili e tra loro compatibili/non ridondanti per il Bet Builder."""
+    candidati = []
+
+    # Mercato Esito / Doppia Chance
+    esiti = [
+        ("esito", f"1 ({sq_casa})", p1, "1"),
+        ("esito", f"2 ({sq_trasf})", p2, "2"),
+        ("esito", f"1X ({sq_casa} o Pareggio)", p1 + px, "1X"),
+        ("esito", f"X2 ({sq_trasf} o Pareggio)", p2 + px, "X2"),
+        ("esito", "12 (Casa o Trasferta)", p1 + p2, "12"),
+    ]
+    miglior_esito = max(esiti, key=lambda x: x[2])
+    candidati.append(miglior_esito)
+
+    # Mercato Gol / Over-Under / GG / Multigol
+    p_under25 = 100.0 - p_over25
+    gol_opzioni = [
+        ("gol", "Over 2.5 Gol", p_over25, "over25"),
+        ("gol", "Under 2.5 Gol", p_under25, "under25"),
+        ("gol", "Gol/Gol (GG)", p_gg, "gg"),
+        ("gol", "Match Multigol 2-4", p_mg_tot_2_4, "mg24"),
+        ("gol", "Match Multigol 2-5", p_mg_tot_2_5, "mg25"),
+        ("gol", "Match Multigol 1-3", p_mg_tot_1_3, "mg13"),
+        ("gol", f"{sq_casa} Multigol 1-3", p_mg_c_1_3, "mg_c13"),
+        ("gol", f"{sq_trasf} Multigol 1-3", p_mg_t_1_3, "mg_t13"),
+    ]
+    miglior_gol = max(gol_opzioni, key=lambda x: x[2])
+    candidati.append(miglior_gol)
+
+    # Mercato Angoli
+    if angoli_tot > 0:
+        ang_opzioni = [
+            ("angoli", f"Over 9.5 Angoli (attesi {angoli_tot:.1f})", p_over95_ang, "ov95_ang"),
+            ("angoli", f"Over 10.5 Angoli (attesi {angoli_tot:.1f})", p_over105_ang, "ov105_ang"),
+            ("angoli", f"Under 9.5 Angoli (attesi {angoli_tot:.1f})", p_under95_ang, "un95_ang"),
+            ("angoli", f"Under 8.5 Angoli (attesi {angoli_tot:.1f})", p_under85_ang, "un85_ang"),
+        ]
+        if angoli_c > 0:
+            ang_opzioni.append(("angoli", f"{sq_casa} Over 4.5 Angoli", _prob_over_stat(angoli_c, 4.5, disp_ratio=1.18), "c_ov45_ang"))
+        if angoli_t > 0:
+            ang_opzioni.append(("angoli", f"{sq_trasf} Over 3.5 Angoli", _prob_over_stat(angoli_t, 3.5, disp_ratio=1.18), "t_ov35_ang"))
+        candidati.append(max(ang_opzioni, key=lambda x: x[2]))
+
+    # Mercato Ammonizioni
+    if amm_tot > 0:
+        amm_opzioni = [
+            ("ammonizioni", f"Over 3.5 Ammonizioni (attese {amm_tot:.1f})", p_over35_amm, "ov35_amm"),
+            ("ammonizioni", f"Over 4.5 Ammonizioni (attese {amm_tot:.1f})", p_over45_amm, "ov45_amm"),
+            ("ammonizioni", f"Under 4.5 Ammonizioni (attese {amm_tot:.1f})", p_under45_amm, "un45_amm"),
+            ("ammonizioni", f"Under 3.5 Ammonizioni (attese {amm_tot:.1f})", p_under35_amm, "un35_amm"),
+        ]
+        candidati.append(max(amm_opzioni, key=lambda x: x[2]))
+
+    # Mercato Falli
+    if falli_tot > 0:
+        falli_opzioni = [
+            ("falli", f"Over 22.5 Falli (attesi {falli_tot:.1f})", p_over225_falli, "ov225_f"),
+            ("falli", f"Over 24.5 Falli (attesi {falli_tot:.1f})", p_over245_falli, "ov245_f"),
+            ("falli", f"Under 24.5 Falli (attesi {falli_tot:.1f})", p_under245_falli, "un245_f"),
+            ("falli", f"Under 22.5 Falli (attesi {falli_tot:.1f})", p_under225_falli, "un225_f"),
+        ]
+        candidati.append(max(falli_opzioni, key=lambda x: x[2]))
+
+    # Mercato Tiri / Tiri in Porta
+    tiri_opzioni = []
+    if tiri_c > 0:
+        soglia_tc = max(8.5, np.floor(tiri_c - 2.0) + 0.5)
+        tiri_opzioni.append(("tiri", f"{sq_casa} Over {soglia_tc:.1f} Tiri (attesi {tiri_c:.1f})", _prob_over_stat(tiri_c, soglia_tc, disp_ratio=1.50), "c_ov_tiri"))
+    if tiri_t > 0:
+        soglia_tt = max(7.5, np.floor(tiri_t - 2.0) + 0.5)
+        tiri_opzioni.append(("tiri", f"{sq_trasf} Over {soglia_tt:.1f} Tiri (attesi {tiri_t:.1f})", _prob_over_stat(tiri_t, soglia_tt, disp_ratio=1.50), "t_ov_tiri"))
+    if porta_c > 0:
+        soglia_pc = max(2.5, np.floor(porta_c - 1.5) + 0.5)
+        tiri_opzioni.append(("tiri", f"{sq_casa} Over {soglia_pc:.1f} Tiri in Porta (attesi {porta_c:.1f})", _prob_over_stat(porta_c, soglia_pc, disp_ratio=1.18), "c_ov_tp"))
+    if porta_t > 0:
+        soglia_pt = max(2.5, np.floor(porta_t - 1.5) + 0.5)
+        tiri_opzioni.append(("tiri", f"{sq_trasf} Over {soglia_pt:.1f} Tiri in Porta (attesi {porta_t:.1f})", _prob_over_stat(porta_t, soglia_pt, disp_ratio=1.18), "t_ov_tp"))
+    if tiri_opzioni:
+        candidati.append(max(tiri_opzioni, key=lambda x: x[2]))
+
+    # Filtriamo giocate valide sopra la soglia minima richiesta e ordiniamo per probabilità decrescente
+    candidati = [c for c in candidati if c[2] >= float(min_prob_leg)]
+    candidati.sort(key=lambda x: x[2], reverse=True)
+
+    # Scegliamo 2 giocate di mercati diversi e non contraddittorie
+    scelte = []
+    for cand in candidati:
+        if len(scelte) == 0:
+            scelte.append(cand)
+            continue
+        prima = scelte[0]
+        if cand[0] == prima[0]:
+            continue
+        # Evitiamo accoppiate incoerenti (es. GG + Under 2.5 con bassa probabilità o 12 + Under 1.5)
+        coppia_codes = {prima[3], cand[3]}
+        if {"gg", "under25"}.issubset(coppia_codes):
+            continue
+        scelte.append(cand)
+        if len(scelte) == 2:
+            break
+
+    if len(scelte) < 2 and len(candidati) >= 2:
+        for cand in candidati:
+            if cand not in scelte:
+                scelte.append(cand)
+                if len(scelte) == 2:
+                    break
+
+    if len(scelte) == 2:
+        p_comb = (scelte[0][2] / 100.0) * (scelte[1][2] / 100.0) * 100.0
+    elif len(scelte) == 1:
+        p_comb = scelte[0][2]
+    else:
+        p_comb = 0.0
+
+    return {
+        "legs": [{"mercato": s[0], "label": s[1], "prob": s[2]} for s in scelte],
+        "prob_combinata": p_comb
+    }
+
+def analizza_match(df_tiri, sq_casa, sq_trasf, min_prob_bb=70.0):
     forma_c_pct, n_fc = _forma_ruolo_pct(df_tiri, sq_casa, "casa", ultimi_n=6)
     forma_t_pct, n_ft = _forma_ruolo_pct(df_tiri, sq_trasf, "trasferta", ultimi_n=6)
     fatt_forma_c = 1.0 + (((forma_c_pct - 50.0) / 100.0) * 0.10) if n_fc >= 3 else 1.0
@@ -958,7 +1107,22 @@ def analizza_match(df_tiri, sq_casa, sq_trasf):
     if not tips:
         tips.append(f"Equilibrata (RE: {risultati_esatti[0][0]})")
 
+    bet_builder = _costruisci_bet_builder(
+        sq_casa, sq_trasf, gol_c, gol_t, p1, px, p2, p_over25, p_gg,
+        p_mg_tot_2_4, p_mg_tot_2_5, p_mg_tot_1_3,
+        p_mg_c_1_2, p_mg_c_1_3, p_mg_c_2_3, p_mg_c_2_4,
+        p_mg_t_1_2, p_mg_t_1_3, p_mg_t_2_3, p_mg_t_2_4,
+        angoli_c, angoli_t, angoli_tot,
+        p_over95_ang, p_over105_ang, p_under85_ang, p_under95_ang,
+        amm_tot, p_over35_amm, p_over45_amm, p_under35_amm, p_under45_amm,
+        falli_c, falli_t, falli_tot,
+        p_over225_falli, p_over245_falli, p_under225_falli, p_under245_falli,
+        tiri_c, tiri_t, porta_c, porta_t,
+        min_prob_leg=min_prob_bb
+    )
+
     return {
+        'bet_builder': bet_builder,
         'gol_c': gol_c, 'gol_t': gol_t,
         'forma_c_pct': forma_c_pct, 'forma_t_pct': forma_t_pct,
         'p_mg_tot_2_4': p_mg_tot_2_4, 'p_mg_tot_2_5': p_mg_tot_2_5, 'p_mg_tot_1_3': p_mg_tot_1_3,
@@ -1028,6 +1192,16 @@ with st.sidebar:
     }
     lambda_decay = decay_map[decadimento]
 
+    st.divider()
+    min_prob_bb = st.slider(
+        "🧩 Soglia min. singola Bet Builder (%)",
+        min_value=55,
+        max_value=85,
+        value=70,
+        step=5,
+        help="Probabilità minima richiesta per ciascuna delle 2 giocate del Bet Builder."
+    )
+
 # Caricamento dati
 df_all = carica_dati()
 data_max = df_all['Data_dt'].max()
@@ -1057,7 +1231,7 @@ with sezione_prossime:
     if partite_combinate:
         righe_tab = []
         for m in partite_combinate:
-            res = analizza_match(df_tiri, m['Casa'], m['Trasferta'])
+            res = analizza_match(df_tiri, m['Casa'], m['Trasferta'], min_prob_bb=min_prob_bb)
             righe_tab.append({
                 "Stato": m.get('Stato', '⏳ In programma'),
                 "Data": m['Data'],
@@ -1073,6 +1247,7 @@ with sezione_prossime:
                 "Tiri Porta": f"{res['porta_c']:.1f} - {res['porta_t']:.1f}",
                 "Amm. Attese": f"{res['amm_c']:.1f} - {res['amm_t']:.1f}",
                 "Falli Attesi": f"{res['falli_c']:.1f} - {res['falli_t']:.1f}",
+                "Bet Builder (2 Giocate)": (" + ".join([f"{l['label']} ({l['prob']:.0f}%)" for l in res['bet_builder']['legs']]) + f" [Comb: {res['bet_builder']['prob_combinata']:.0f}%]") if len(res['bet_builder']['legs']) >= 2 else f"Nessuna doppia >= {min_prob_bb}%",
                 "Tip Consigliati": " | ".join(res['tips'])
             })
         df_prossime = pd.DataFrame(righe_tab)
@@ -1107,7 +1282,7 @@ with sezione_singola:
         st.warning("Seleziona due squadre diverse per avviare il confronto.")
         st.stop()
 
-    res = analizza_match(df_tiri, sq_casa, sq_trasf)
+    res = analizza_match(df_tiri, sq_casa, sq_trasf, min_prob_bb=min_prob_bb)
     p1, px, p2 = res['p1'], res['px'], res['p2']
     p_over25, p_gg = res['p_over25'], res['p_gg']
     gol_c, gol_t = res['gol_c'], res['gol_t']
@@ -1142,6 +1317,27 @@ with sezione_singola:
 
     html_tips = "".join([f'<span class="tip-badge">✅ {t}</span>' for t in tips_dettaglio])
     st.markdown(html_tips, unsafe_allow_html=True)
+
+    st.subheader("🧩 Bet Builder (2 Giocate ad Alta Probabilità)")
+    bb_data = res.get('bet_builder', {})
+    bb_legs = bb_data.get('legs', [])
+    bb_comb = bb_data.get('prob_combinata', 0.0)
+    if len(bb_legs) >= 2:
+        legs_html = "".join([
+            f'<span class="bb-leg">🎯 {idx+1}. {leg["label"]} — <b>{leg["prob"]:.1f}%</b></span>'
+            for idx, leg in enumerate(bb_legs)
+        ])
+        st.markdown(
+            f'<div class="bet-builder-box">'
+            f'<div style="color:#E2E8F0;font-size:0.95rem;margin-bottom:8px;">Combinazione consigliata su due mercati distinti (probabilità stimata combinata: <b style="color:#38BDF8;">{bb_comb:.1f}%</b>)</div>'
+            f'{legs_html}'
+            f'</div>',
+            unsafe_allow_html=True
+        )
+    elif len(bb_legs) == 1:
+        st.info(f"Solo 1 giocata supera la soglia del **{min_prob_bb}%**: **{bb_legs[0]['label']}** ({bb_legs[0]['prob']:.1f}%). Abbassa leggermente il filtro nella barra laterale per sbloccare la seconda.")
+    else:
+        st.warning(f"Nessuna giocata supera la soglia minima del **{min_prob_bb}%** per questo match. Prova ad abbassare il filtro nella barra laterale.")
 
     st.divider()
 
