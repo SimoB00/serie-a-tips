@@ -230,6 +230,7 @@ def _estrai_statistiche_boxscore_espn(summary_json, casa_norm, trasf_norm):
 
     return stats
 
+
 def _recupera_statistiche_evento_espn(event_id, casa_norm, trasf_norm):
     """Scarica il dettaglio del singolo match ESPN e restituisce le statistiche disponibili."""
     vuote = {
@@ -249,6 +250,7 @@ def _recupera_statistiche_evento_espn(event_id, casa_norm, trasf_norm):
         return _estrai_statistiche_boxscore_espn(summary_data, casa_norm, trasf_norm)
     except Exception:
         return vuote
+
 
 def _estrai_eventi_espn(data_json, includi_giocate=True, arricchisci_statistiche=True):
     partite = []
@@ -689,6 +691,7 @@ def calcola_backtest_stagione(df_storico_json, stagione_target, lambda_val, max_
         })
     return pd.DataFrame(righe_esito), tot_tip, tip_presi, win_rate, brier_score, pd.DataFrame(righe_mercati)
 
+
 def _nbinom_pmf(k, mu, r):
     if mu <= 0:
         return 1.0 if k == 0 else 0.0
@@ -749,6 +752,7 @@ def media_pesata(valori, pesi):
         return 0.0
     return float(np.sum(valori[mask] * pesi[mask]) / np.sum(pesi[mask]))
 
+
 def _costruisci_bet_builder(sq_casa, sq_trasf, gol_c, gol_t, p1, px, p2, p_over25, p_gg,
                             p_mg_tot_2_4, p_mg_tot_2_5, p_mg_tot_1_3,
                             p_mg_c_1_2, p_mg_c_1_3, p_mg_c_2_3, p_mg_c_2_4,
@@ -762,6 +766,7 @@ def _costruisci_bet_builder(sq_casa, sq_trasf, gol_c, gol_t, p1, px, p2, p_over2
     """Seleziona le 2 giocate più probabili e tra loro compatibili/non ridondanti per il Bet Builder."""
     candidati = []
 
+    # Mercato Esito / Doppia Chance
     esiti = [
         ("esito", f"1 ({sq_casa})", p1, "1"),
         ("esito", f"2 ({sq_trasf})", p2, "2"),
@@ -769,8 +774,10 @@ def _costruisci_bet_builder(sq_casa, sq_trasf, gol_c, gol_t, p1, px, p2, p_over2
         ("esito", f"X2 ({sq_trasf} o Pareggio)", p2 + px, "X2"),
         ("esito", "12 (Casa o Trasferta)", p1 + p2, "12"),
     ]
-    candidati.append(max(esiti, key=lambda x: x[2]))
+    miglior_esito = max(esiti, key=lambda x: x[2])
+    candidati.append(miglior_esito)
 
+    # Mercato Gol / Over-Under / GG / Multigol
     p_under25 = 100.0 - p_over25
     gol_opzioni = [
         ("gol", "Over 2.5 Gol", p_over25, "over25"),
@@ -782,8 +789,10 @@ def _costruisci_bet_builder(sq_casa, sq_trasf, gol_c, gol_t, p1, px, p2, p_over2
         ("gol", f"{sq_casa} Multigol 1-3", p_mg_c_1_3, "mg_c13"),
         ("gol", f"{sq_trasf} Multigol 1-3", p_mg_t_1_3, "mg_t13"),
     ]
-    candidati.append(max(gol_opzioni, key=lambda x: x[2]))
+    miglior_gol = max(gol_opzioni, key=lambda x: x[2])
+    candidati.append(miglior_gol)
 
+    # Mercato Angoli
     if angoli_tot > 0:
         ang_opzioni = [
             ("angoli", f"Over 9.5 Angoli (attesi {angoli_tot:.1f})", p_over95_ang, "ov95_ang"),
@@ -797,6 +806,7 @@ def _costruisci_bet_builder(sq_casa, sq_trasf, gol_c, gol_t, p1, px, p2, p_over2
             ang_opzioni.append(("angoli", f"{sq_trasf} Over 3.5 Angoli", _prob_over_stat(angoli_t, 3.5, disp_ratio=1.18), "t_ov35_ang"))
         candidati.append(max(ang_opzioni, key=lambda x: x[2]))
 
+    # Mercato Ammonizioni
     if amm_tot > 0:
         amm_opzioni = [
             ("ammonizioni", f"Over 3.5 Ammonizioni (attese {amm_tot:.1f})", p_over35_amm, "ov35_amm"),
@@ -806,6 +816,7 @@ def _costruisci_bet_builder(sq_casa, sq_trasf, gol_c, gol_t, p1, px, p2, p_over2
         ]
         candidati.append(max(amm_opzioni, key=lambda x: x[2]))
 
+    # Mercato Falli
     if falli_tot > 0:
         falli_opzioni = [
             ("falli", f"Over 22.5 Falli (attesi {falli_tot:.1f})", p_over225_falli, "ov225_f"),
@@ -815,6 +826,7 @@ def _costruisci_bet_builder(sq_casa, sq_trasf, gol_c, gol_t, p1, px, p2, p_over2
         ]
         candidati.append(max(falli_opzioni, key=lambda x: x[2]))
 
+    # Mercato Tiri / Tiri in Porta
     tiri_opzioni = []
     if tiri_c > 0:
         soglia_tc = max(8.5, np.floor(tiri_c - 2.0) + 0.5)
@@ -831,9 +843,11 @@ def _costruisci_bet_builder(sq_casa, sq_trasf, gol_c, gol_t, p1, px, p2, p_over2
     if tiri_opzioni:
         candidati.append(max(tiri_opzioni, key=lambda x: x[2]))
 
+    # Filtriamo giocate valide sopra la soglia minima richiesta e ordiniamo per probabilità decrescente
     candidati = [c for c in candidati if c[2] >= float(min_prob_leg)]
     candidati.sort(key=lambda x: x[2], reverse=True)
 
+    # Scegliamo 2 giocate di mercati diversi e non contraddittorie
     scelte = []
     for cand in candidati:
         if len(scelte) == 0:
@@ -842,6 +856,7 @@ def _costruisci_bet_builder(sq_casa, sq_trasf, gol_c, gol_t, p1, px, p2, p_over2
         prima = scelte[0]
         if cand[0] == prima[0]:
             continue
+        # Evitiamo accoppiate incoerenti (es. GG + Under 2.5 con bassa probabilità o 12 + Under 1.5)
         coppia_codes = {prima[3], cand[3]}
         if {"gg", "under25"}.issubset(coppia_codes):
             continue
@@ -1140,249 +1155,6 @@ def analizza_match(df_tiri, sq_casa, sq_trasf, min_prob_bb=70.0):
         'tips': tips
     }
 
-def _estrai_cand_schedina_per_match(sq_casa, sq_trasf, res, min_prob_leg=62.0):
-    """Estrae le migliori giocate candidate per un match per comporre la schedina del giorno."""
-    candidati = []
-
-    p1 = float(res.get("p1", 0.0))
-    px = float(res.get("px", 0.0))
-    p2 = float(res.get("p2", 0.0))
-    p_over25 = float(res.get("p_over25", 0.0))
-    p_under25 = max(0.0, 100.0 - p_over25)
-    p_gg = float(res.get("p_gg", 0.0))
-
-    esiti = [
-        ("esito", f"1 ({sq_casa})", p1),
-        ("esito", f"2 ({sq_trasf})", p2),
-        ("esito", f"1X ({sq_casa} o X)", p1 + px),
-        ("esito", f"X2 ({sq_trasf} o X)", p2 + px),
-    ]
-    candidati.append(max(esiti, key=lambda x: x[2]))
-
-    gol_opz = [
-        ("gol", "Over 2.5 Gol", p_over25),
-        ("gol", "Under 2.5 Gol", p_under25),
-        ("gol", "Gol/Gol (GG)", p_gg),
-        ("gol", "Match MG 2-4", float(res.get("p_mg_tot_2_4", 0.0))),
-        ("gol", "Match MG 2-5", float(res.get("p_mg_tot_2_5", 0.0))),
-        ("gol", "Match MG 1-3", float(res.get("p_mg_tot_1_3", 0.0))),
-    ]
-    candidati.append(max(gol_opz, key=lambda x: x[2]))
-
-    ang_tot = float(res.get("angoli_tot", 0.0))
-    if ang_tot > 0:
-        ang_opz = [
-            ("angoli", f"Over 9.5 Angoli (att. {ang_tot:.1f})", float(res.get("p_over95_ang", 0.0))),
-            ("angoli", f"Over 10.5 Angoli (att. {ang_tot:.1f})", float(res.get("p_over105_ang", 0.0))),
-            ("angoli", f"Under 9.5 Angoli (att. {ang_tot:.1f})", float(res.get("p_under95_ang", 0.0))),
-            ("angoli", f"Under 8.5 Angoli (att. {ang_tot:.1f})", float(res.get("p_under85_ang", 0.0))),
-        ]
-        candidati.append(max(ang_opz, key=lambda x: x[2]))
-
-    amm_tot = float(res.get("amm_tot", 0.0))
-    if amm_tot > 0:
-        amm_opz = [
-            ("amm", f"Over 3.5 Ammonizioni (att. {amm_tot:.1f})", float(res.get("p_over35_amm", 0.0))),
-            ("amm", f"Over 4.5 Ammonizioni (att. {amm_tot:.1f})", float(res.get("p_over45_amm", 0.0))),
-            ("amm", f"Under 4.5 Ammonizioni (att. {amm_tot:.1f})", float(res.get("p_under45_amm", 0.0))),
-            ("amm", f"Under 3.5 Ammonizioni (att. {amm_tot:.1f})", float(res.get("p_under35_amm", 0.0))),
-        ]
-        candidati.append(max(amm_opz, key=lambda x: x[2]))
-
-    falli_tot = float(res.get("falli_tot", 0.0))
-    if falli_tot > 0:
-        falli_opz = [
-            ("falli", f"Over 22.5 Falli (att. {falli_tot:.1f})", float(res.get("p_over225_falli", 0.0))),
-            ("falli", f"Over 24.5 Falli (att. {falli_tot:.1f})", float(res.get("p_over245_falli", 0.0))),
-            ("falli", f"Under 24.5 Falli (att. {falli_tot:.1f})", float(res.get("p_under245_falli", 0.0))),
-            ("falli", f"Under 22.5 Falli (att. {falli_tot:.1f})", float(res.get("p_under225_falli", 0.0))),
-        ]
-        candidati.append(max(falli_opz, key=lambda x: x[2]))
-
-    valide = [c for c in candidati if c[2] >= float(min_prob_leg)]
-    valide.sort(key=lambda x: x[2], reverse=True)
-    return valide
-
-def genera_schedina_del_giorno(
-    partite_lista,
-    df_tiri,
-    giorno_target_str,
-    min_prob_leg=62.0,
-    max_selezioni=5,
-    stake=10.0,
-    min_prob_fallback=55.0,
-    min_prob_bb_val=70.0,
-):
-    """Costruisce la schedina del giorno filtrando le partite della data indicata e selezionando le giocate più probabili (1 per match)."""
-    if not partite_lista or not giorno_target_str:
-        return pd.DataFrame(), {
-            "num_eventi": 0,
-            "quota_stimata": 1.0,
-            "prob_comb": 0.0,
-            "stake": float(stake),
-            "vincita_stimata": 0.0,
-            "soglia_usata": min_prob_leg,
-        }
-
-    match_giorno = [m for m in partite_lista if str(m.get("Data", "")).strip() == str(giorno_target_str).strip()]
-    if not match_giorno:
-        return pd.DataFrame(), {
-            "num_eventi": 0,
-            "quota_stimata": 1.0,
-            "prob_comb": 0.0,
-            "stake": float(stake),
-            "vincita_stimata": 0.0,
-            "soglia_usata": min_prob_leg,
-        }
-
-    def _raccogli(soglia):
-        righe = []
-        for m in match_giorno:
-            sq_c = m.get("Casa", "")
-            sq_t = m.get("Trasferta", "")
-            if not sq_c or not sq_t:
-                continue
-            res_m = analizza_match(df_tiri, sq_c, sq_t, min_prob_bb=min_prob_bb_val)
-            cands = _estrai_cand_schedina_per_match(sq_c, sq_t, res_m, min_prob_leg=soglia)
-            if cands:
-                _, lbl_giocata, prob_val = cands[0]
-                prob_frac = max(0.05, min(0.95, prob_val / 100.0))
-                quota_eq = max(1.10, round((1.0 / prob_frac) * 0.93, 2))
-                righe.append({
-                    "Ora": m.get("Ora", ""),
-                    "Match": f"{sq_c} - {sq_t}",
-                    "Giocata": lbl_giocata,
-                    "Prob. %": round(prob_val, 1),
-                    "Quota St.": quota_eq,
-                    "_prob_raw": prob_val,
-                })
-        righe.sort(key=lambda x: x["_prob_raw"], reverse=True)
-        return righe[: int(max_selezioni)]
-
-    soglia_eff = float(min_prob_leg)
-    selezionate = _raccogli(soglia_eff)
-    if not selezionate and float(min_prob_fallback) < soglia_eff:
-        soglia_eff = float(min_prob_fallback)
-        selezionate = _raccogli(soglia_eff)
-
-    if not selezionate:
-        return pd.DataFrame(), {
-            "num_eventi": 0,
-            "quota_stimata": 1.0,
-            "prob_comb": 0.0,
-            "stake": float(stake),
-            "vincita_stimata": 0.0,
-            "soglia_usata": soglia_eff,
-        }
-
-    quota_tot = 1.0
-    prob_tot = 1.0
-    for item in selezionate:
-        quota_tot *= item["Quota St."]
-        prob_tot *= (item["_prob_raw"] / 100.0)
-
-    quota_tot = round(quota_tot, 2)
-    prob_comb_pct = round(prob_tot * 100.0, 1)
-    vincita_st = round(float(stake) * quota_tot, 2)
-
-    df_out = pd.DataFrame(selezionate).drop(columns=["_prob_raw"])
-    return df_out, {
-        "num_eventi": len(selezionate),
-        "quota_stimata": quota_tot,
-        "prob_comb": prob_comb_pct,
-        "stake": round(float(stake), 2),
-        "vincita_stimata": vincita_st,
-        "soglia_usata": soglia_eff,
-    }
-
-def render_schedina_affiancata_tip_passati(
-    partite_lista,
-    df_tiri,
-    df_ver,
-    tot_t,
-    presi_t,
-    perc_t,
-    brier_t,
-    df_mercati,
-    st_scelta,
-    min_prob_bb_val=70.0,
-):
-    """Mostra la Schedina del Giorno affiancata alla verifica dei Tip Passati."""
-    st.divider()
-    st.subheader("🎟️ Schedina del Giorno & 📋 Tip Passati")
-
-    date_disp = []
-    for m in (partite_lista or []):
-        d_str = str(m.get("Data", "")).strip()
-        if d_str and d_str not in date_disp:
-            date_disp.append(d_str)
-
-    oggi_it_str = (datetime.now(timezone.utc) + timedelta(hours=1)).strftime("%d/%m/%Y")
-
-    col_sched, col_pass = st.columns([1.15, 1.35], gap="large")
-
-    with col_sched:
-        st.markdown("### 🎟️ Schedina del Giorno")
-        if date_disp:
-            default_d_idx = date_disp.index(oggi_it_str) if oggi_it_str in date_disp else 0
-            c_d1, c_d2, c_d3 = st.columns([1.3, 1, 1])
-            with c_d1:
-                giorno_sel = st.selectbox("Giorno schedina", date_disp, index=default_d_idx, key="schedina_giorno_sel")
-            with c_d2:
-                max_sel = st.selectbox("Max eventi", [2, 3, 4, 5, 6], index=2, key="schedina_max_ev")
-            with c_d3:
-                stake_eur = st.number_input("Puntata (€)", min_value=1.0, max_value=1000.0, value=10.0, step=5.0, key="schedina_stake")
-
-            min_prob_sched = st.slider(
-                "Probabilità minima singola giocata (%)",
-                min_value=50,
-                max_value=85,
-                value=62,
-                step=1,
-                key="schedina_min_prob"
-            )
-
-            df_sched, info_sched = genera_schedina_del_giorno(
-                partite_lista=partite_lista,
-                df_tiri=df_tiri,
-                giorno_target_str=giorno_sel,
-                min_prob_leg=min_prob_sched,
-                max_selezioni=max_sel,
-                stake=stake_eur,
-                min_prob_bb_val=min_prob_bb_val,
-            )
-
-            if not df_sched.empty:
-                st.dataframe(df_sched, hide_index=True, use_container_width=True)
-                s1, s2, s3, s4 = st.columns(4)
-                s1.metric("Eventi", info_sched["num_eventi"])
-                s2.metric("Quota St.", f"{info_sched['quota_stimata']:.2f}")
-                s3.metric("Prob. Comb.", f"{info_sched['prob_comb']:.1f}%")
-                s4.metric("Ritorno St.", f"{info_sched['vincita_stimata']:.2f} €")
-                if info_sched["soglia_usata"] < float(min_prob_sched):
-                    st.caption(f"ℹ️ Nessuna giocata superava il {min_prob_sched}%: applicata soglia minima {info_sched['soglia_usata']:.0f}%.")
-            else:
-                st.info(f"Nessuna partita o pronostico disponibile per la data {giorno_sel}.")
-        else:
-            st.info("Nessuna data in calendario disponibile per comporre la schedina.")
-
-    with col_pass:
-        st.markdown(f"### 📋 Tip Passati ({st_scelta})")
-        p1_m, p2_m, p3_m, p4_m = st.columns(4)
-        p1_m.metric("Valutati", tot_t)
-        p2_m.metric("Presi", presi_t)
-        p3_m.metric("Successo", f"{perc_t:.1f}%")
-        p4_m.metric("Brier", f"{brier_t:.3f}" if pd.notna(brier_t) else "-")
-
-        if df_mercati is not None and not df_mercati.empty:
-            with st.expander("📊 Dettaglio Successo per Mercato", expanded=False):
-                st.dataframe(df_mercati, hide_index=True, use_container_width=True)
-
-        if df_ver is not None and not df_ver.empty:
-            st.dataframe(df_ver, hide_index=True, use_container_width=True)
-        else:
-            st.info("Nessun tip passato trovato per la stagione selezionata.")
-
 # Sincronizzazione automatica all'avvio
 sincronizza_automatica_stagione()
 
@@ -1659,15 +1431,17 @@ with sezione_verifica:
             partite_giocate_recenti_json=giocate_rec_json
         )
 
-    render_schedina_affiancata_tip_passati(
-        partite_lista=partite_combinate,
-        df_tiri=df_tiri,
-        df_ver=df_ver,
-        tot_t=tot_t,
-        presi_t=presi_t,
-        perc_t=perc_t,
-        brier_t=brier_t,
-        df_mercati=df_mercati,
-        st_scelta=st_scelta,
-        min_prob_bb_val=min_prob_bb,
-    )
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Tip Valutati", tot_t)
+    m2.metric("Tip Andati a Segno", presi_t)
+    m3.metric("Percentuale Successo", f"{perc_t:.1f}%")
+    m4.metric("Brier Score (più basso = meglio)", f"{brier_t:.3f}" if pd.notna(brier_t) else "-")
+
+    if not df_mercati.empty:
+        with st.expander("📊 Dettaglio Successo per Mercato", expanded=False):
+            st.dataframe(df_mercati, hide_index=True, use_container_width=True)
+
+    if not df_ver.empty:
+        st.dataframe(df_ver, hide_index=True, use_container_width=True)
+    else:
+        st.info("Nessun match valido trovato per la stagione selezionata.")
