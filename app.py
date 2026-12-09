@@ -18,7 +18,7 @@ st.set_page_config(
 )
 
 # Stile CSS personalizzato
-st.markdown("""
+st.markdown('''
 <style>
     .metric-card {
         background-color: #1E2129;
@@ -56,7 +56,7 @@ st.markdown("""
         margin: 4px 6px 4px 0;
     }
 </style>
-""", unsafe_allow_html=True)
+''', unsafe_allow_html=True)
 
 DATA_FILE = "serie_a_storico.csv"
 
@@ -168,14 +168,14 @@ def aggiorna_stagione_corrente(scrivi_file=True):
 
 @st.cache_data(ttl=900)
 def sincronizza_automatica_stagione():
-    """Sincronizza automaticamente i risultati più recenti di Football-Data senza bloccare l'avvio se la rete è lenta."""
+    # Sincronizza automaticamente i risultati più recenti di Football-Data senza bloccare l'avvio se la rete è lenta.
     try:
         return aggiorna_stagione_corrente(scrivi_file=True)
     except Exception:
         return None, None
 
 def _estrai_statistiche_boxscore_espn(summary_json, casa_norm, trasf_norm):
-    """Estrae statistiche di gara (Tiri Totali, Tiri in Porta, Angoli, Ammonizioni, Falli) dal boxscore ESPN."""
+    # Estrae statistiche di gara (Tiri Totali, Tiri in Porta, Angoli, Ammonizioni, Falli) dal boxscore ESPN.
     stats = {
         'Tiri_Totali_Casa': np.nan, 'Tiri_Totali_Trasferta': np.nan,
         'Tiri_In_Porta_Casa': np.nan, 'Tiri_In_Porta_Trasferta': np.nan,
@@ -221,7 +221,7 @@ def _estrai_statistiche_boxscore_espn(summary_json, casa_norm, trasf_norm):
                 stats[f'Tiri_Totali_{lato}'] = val_num
             elif any(k in nome_stat for k in ['shots on target', 'shots on goal', 'tiri in porta', 'on target']):
                 stats[f'Tiri_In_Porta_{lato}'] = val_num
-            elif any(k in nome_stat for k in ['corner kicks', 'corners', 'calci d\'angolo', 'angoli']):
+            elif any(k in nome_stat for k in ['corner kicks', 'corners', "calci d'angolo", 'angoli']):
                 stats[f'Angoli_{lato}'] = val_num
             elif any(k in nome_stat for k in ['yellow cards', 'ammonizioni', 'cartellini gialli']):
                 stats[f'Ammonizioni_{lato}'] = val_num
@@ -230,9 +230,8 @@ def _estrai_statistiche_boxscore_espn(summary_json, casa_norm, trasf_norm):
 
     return stats
 
-
 def _recupera_statistiche_evento_espn(event_id, casa_norm, trasf_norm):
-    """Scarica il dettaglio del singolo match ESPN e restituisce le statistiche disponibili."""
+    # Scarica il dettaglio del singolo match ESPN e restituisce le statistiche disponibili.
     vuote = {
         'Tiri_Totali_Casa': np.nan, 'Tiri_Totali_Trasferta': np.nan,
         'Tiri_In_Porta_Casa': np.nan, 'Tiri_In_Porta_Trasferta': np.nan,
@@ -250,7 +249,6 @@ def _recupera_statistiche_evento_espn(event_id, casa_norm, trasf_norm):
         return _estrai_statistiche_boxscore_espn(summary_data, casa_norm, trasf_norm)
     except Exception:
         return vuote
-
 
 def _estrai_eventi_espn(data_json, includi_giocate=True, arricchisci_statistiche=True):
     partite = []
@@ -324,7 +322,7 @@ def _estrai_eventi_espn(data_json, includi_giocate=True, arricchisci_statistiche
 
 @st.cache_data(ttl=1800)
 def scarica_prossime_partite(giorni_indietro=7, giorni_avanti=14):
-    """Scarica automaticamente tutte le partite della giornata corrente (incluse quelle già giocate nei giorni precedenti del turno) e dei prossimi turni, interrogando giorno per giorno."""
+    # Scarica automaticamente tutte le partite della giornata corrente e dei prossimi turni.
     oggi = datetime.now(timezone.utc)
     partite_map = {}
 
@@ -357,7 +355,7 @@ def scarica_prossime_partite(giorni_indietro=7, giorni_avanti=14):
     return partite
 
 def valuta_tip_su_match(tip_str, gc, gt, hs, ast_shots, hst, ast_ot, hc_ang, ac_ang, hc_amm, ac_amm, hc_falli, ac_falli, sq_casa, sq_trasf):
-    """Verifica se un singolo tip testuale è andato a segno dato il risultato e le statistiche reali."""
+    # Verifica se un singolo tip testuale è andato a segno dato il risultato e le statistiche reali.
     tip_clean = str(tip_str).strip()
     casa_norm = normalizza_squadra(sq_casa).lower()
     trasf_norm = normalizza_squadra(sq_trasf).lower()
@@ -498,7 +496,7 @@ def valuta_tip_su_match(tip_str, gc, gt, hs, ast_shots, hst, ast_ot, hc_ang, ac_
 
 @st.cache_data(show_spinner=False)
 def calcola_backtest_stagione(df_storico_json, stagione_target, lambda_val, max_match=120, partite_giocate_recenti_json=None):
-    """Calcola l'esito dei Tip sulle partite già concluse della stagione selezionata usando solo i dati precedenti a ciascun match, includendo anche i risultati appena conclusi sul feed."""
+    # Calcola l'esito dei Tip sulle partite già concluse della stagione selezionata usando solo i dati precedenti a ciascun match.
     df_s = pd.read_json(io.StringIO(df_storico_json))
     df_s['Data_dt'] = pd.to_datetime(df_s['Data_dt'], errors='coerce')
     df_s = df_s.dropna(subset=['Data_dt']).sort_values('Data_dt').reset_index(drop=True)
@@ -691,7 +689,6 @@ def calcola_backtest_stagione(df_storico_json, stagione_target, lambda_val, max_
         })
     return pd.DataFrame(righe_esito), tot_tip, tip_presi, win_rate, brier_score, pd.DataFrame(righe_mercati)
 
-
 def _nbinom_pmf(k, mu, r):
     if mu <= 0:
         return 1.0 if k == 0 else 0.0
@@ -752,7 +749,6 @@ def media_pesata(valori, pesi):
         return 0.0
     return float(np.sum(valori[mask] * pesi[mask]) / np.sum(pesi[mask]))
 
-
 def _costruisci_bet_builder(sq_casa, sq_trasf, gol_c, gol_t, p1, px, p2, p_over25, p_gg,
                             p_mg_tot_2_4, p_mg_tot_2_5, p_mg_tot_1_3,
                             p_mg_c_1_2, p_mg_c_1_3, p_mg_c_2_3, p_mg_c_2_4,
@@ -763,10 +759,9 @@ def _costruisci_bet_builder(sq_casa, sq_trasf, gol_c, gol_t, p1, px, p2, p_over2
                             falli_c, falli_t, falli_tot,
                             p_over225_falli, p_over245_falli, p_under225_falli, p_under245_falli,
                             tiri_c, tiri_t, porta_c, porta_t, min_prob_leg=70.0):
-    """Seleziona le 2 giocate più probabili e tra loro compatibili/non ridondanti per il Bet Builder."""
+    # Seleziona le 2 giocate più probabili e compatibili per il Bet Builder.
     candidati = []
 
-    # Mercato Esito / Doppia Chance
     esiti = [
         ("esito", f"1 ({sq_casa})", p1, "1"),
         ("esito", f"2 ({sq_trasf})", p2, "2"),
@@ -774,10 +769,8 @@ def _costruisci_bet_builder(sq_casa, sq_trasf, gol_c, gol_t, p1, px, p2, p_over2
         ("esito", f"X2 ({sq_trasf} o Pareggio)", p2 + px, "X2"),
         ("esito", "12 (Casa o Trasferta)", p1 + p2, "12"),
     ]
-    miglior_esito = max(esiti, key=lambda x: x[2])
-    candidati.append(miglior_esito)
+    candidati.append(max(esiti, key=lambda x: x[2]))
 
-    # Mercato Gol / Over-Under / GG / Multigol
     p_under25 = 100.0 - p_over25
     gol_opzioni = [
         ("gol", "Over 2.5 Gol", p_over25, "over25"),
@@ -789,10 +782,8 @@ def _costruisci_bet_builder(sq_casa, sq_trasf, gol_c, gol_t, p1, px, p2, p_over2
         ("gol", f"{sq_casa} Multigol 1-3", p_mg_c_1_3, "mg_c13"),
         ("gol", f"{sq_trasf} Multigol 1-3", p_mg_t_1_3, "mg_t13"),
     ]
-    miglior_gol = max(gol_opzioni, key=lambda x: x[2])
-    candidati.append(miglior_gol)
+    candidati.append(max(gol_opzioni, key=lambda x: x[2]))
 
-    # Mercato Angoli
     if angoli_tot > 0:
         ang_opzioni = [
             ("angoli", f"Over 9.5 Angoli (attesi {angoli_tot:.1f})", p_over95_ang, "ov95_ang"),
@@ -806,7 +797,6 @@ def _costruisci_bet_builder(sq_casa, sq_trasf, gol_c, gol_t, p1, px, p2, p_over2
             ang_opzioni.append(("angoli", f"{sq_trasf} Over 3.5 Angoli", _prob_over_stat(angoli_t, 3.5, disp_ratio=1.18), "t_ov35_ang"))
         candidati.append(max(ang_opzioni, key=lambda x: x[2]))
 
-    # Mercato Ammonizioni
     if amm_tot > 0:
         amm_opzioni = [
             ("ammonizioni", f"Over 3.5 Ammonizioni (attese {amm_tot:.1f})", p_over35_amm, "ov35_amm"),
@@ -816,7 +806,6 @@ def _costruisci_bet_builder(sq_casa, sq_trasf, gol_c, gol_t, p1, px, p2, p_over2
         ]
         candidati.append(max(amm_opzioni, key=lambda x: x[2]))
 
-    # Mercato Falli
     if falli_tot > 0:
         falli_opzioni = [
             ("falli", f"Over 22.5 Falli (attesi {falli_tot:.1f})", p_over225_falli, "ov225_f"),
@@ -826,7 +815,6 @@ def _costruisci_bet_builder(sq_casa, sq_trasf, gol_c, gol_t, p1, px, p2, p_over2
         ]
         candidati.append(max(falli_opzioni, key=lambda x: x[2]))
 
-    # Mercato Tiri / Tiri in Porta
     tiri_opzioni = []
     if tiri_c > 0:
         soglia_tc = max(8.5, np.floor(tiri_c - 2.0) + 0.5)
@@ -843,11 +831,9 @@ def _costruisci_bet_builder(sq_casa, sq_trasf, gol_c, gol_t, p1, px, p2, p_over2
     if tiri_opzioni:
         candidati.append(max(tiri_opzioni, key=lambda x: x[2]))
 
-    # Filtriamo giocate valide sopra la soglia minima richiesta e ordiniamo per probabilità decrescente
     candidati = [c for c in candidati if c[2] >= float(min_prob_leg)]
     candidati.sort(key=lambda x: x[2], reverse=True)
 
-    # Scegliamo 2 giocate di mercati diversi e non contraddittorie
     scelte = []
     for cand in candidati:
         if len(scelte) == 0:
@@ -856,7 +842,6 @@ def _costruisci_bet_builder(sq_casa, sq_trasf, gol_c, gol_t, p1, px, p2, p_over2
         prima = scelte[0]
         if cand[0] == prima[0]:
             continue
-        # Evitiamo accoppiate incoerenti (es. GG + Under 2.5 con bassa probabilità o 12 + Under 1.5)
         coppia_codes = {prima[3], cand[3]}
         if {"gg", "under25"}.issubset(coppia_codes):
             continue
@@ -1121,8 +1106,39 @@ def analizza_match(df_tiri, sq_casa, sq_trasf, min_prob_bb=70.0):
         min_prob_leg=min_prob_bb
     )
 
+    opzioni_giocate = [
+        {"mercato": "Esito", "label": f"1 ({sq_casa})", "prob": p1},
+        {"mercato": "Esito", "label": "X (Pareggio)", "prob": px},
+        {"mercato": "Esito", "label": f"2 ({sq_trasf})", "prob": p2},
+        {"mercato": "Esito", "label": f"1X ({sq_casa} o X)", "prob": p1 + px},
+        {"mercato": "Esito", "label": f"X2 ({sq_trasf} o X)", "prob": p2 + px},
+        {"mercato": "Gol", "label": "Over 2.5 Gol", "prob": p_over25},
+        {"mercato": "Gol", "label": "Under 2.5 Gol", "prob": 100.0 - p_over25},
+        {"mercato": "Gol", "label": "Gol/Gol (GG)", "prob": p_gg},
+        {"mercato": "Multigol", "label": "Match MG 2-4", "prob": p_mg_tot_2_4},
+        {"mercato": "Multigol", "label": "Match MG 2-5", "prob": p_mg_tot_2_5},
+        {"mercato": "Multigol", "label": "Match MG 1-3", "prob": p_mg_tot_1_3},
+    ]
+    if angoli_tot > 0:
+        opzioni_giocate.extend([
+            {"mercato": "Angoli", "label": f"Over 9.5 Angoli (att. {angoli_tot:.1f})", "prob": p_over95_ang},
+            {"mercato": "Angoli", "label": f"Under 9.5 Angoli (att. {angoli_tot:.1f})", "prob": p_under95_ang},
+        ])
+    if amm_tot > 0:
+        opzioni_giocate.extend([
+            {"mercato": "Ammonizioni", "label": f"Over 3.5 Ammonizioni (att. {amm_tot:.1f})", "prob": p_over35_amm},
+            {"mercato": "Ammonizioni", "label": f"Under 4.5 Ammonizioni (att. {amm_tot:.1f})", "prob": p_under45_amm},
+        ])
+    if falli_tot > 0:
+        opzioni_giocate.extend([
+            {"mercato": "Falli", "label": f"Over 22.5 Falli (att. {falli_tot:.1f})", "prob": p_over225_falli},
+            {"mercato": "Falli", "label": f"Under 24.5 Falli (att. {falli_tot:.1f})", "prob": p_under245_falli},
+        ])
+    opzioni_giocate.sort(key=lambda x: x["prob"], reverse=True)
+
     return {
         'bet_builder': bet_builder,
+        'opzioni_giocate': opzioni_giocate,
         'gol_c': gol_c, 'gol_t': gol_t,
         'forma_c_pct': forma_c_pct, 'forma_t_pct': forma_t_pct,
         'p_mg_tot_2_4': p_mg_tot_2_4, 'p_mg_tot_2_5': p_mg_tot_2_5, 'p_mg_tot_1_3': p_mg_tot_1_3,
@@ -1154,6 +1170,11 @@ def analizza_match(df_tiri, sq_casa, sq_trasf, min_prob_bb=70.0):
         'risultati_esatti': risultati_esatti,
         'tips': tips
     }
+
+if "schedina_selezioni" not in st.session_state:
+    st.session_state.schedina_selezioni = []
+if "match_manuali_extra" not in st.session_state:
+    st.session_state.match_manuali_extra = []
 
 # Sincronizzazione automatica all'avvio
 sincronizza_automatica_stagione()
@@ -1202,6 +1223,20 @@ with st.sidebar:
         help="Probabilità minima richiesta per ciascuna delle 2 giocate del Bet Builder."
     )
 
+    st.divider()
+    st.subheader("🎟️ Schedina Rapida")
+    if st.session_state.schedina_selezioni:
+        prob_comb_sc = 1.0
+        for item in st.session_state.schedina_selezioni:
+            prob_comb_sc *= (float(item["prob"]) / 100.0)
+            st.markdown(f"**{item['match']}** — {item['giocata']} (`{item['prob']:.0f}%`)")
+        st.caption(f"Probabilità combinata: **{prob_comb_sc * 100:.1f}%**")
+        if st.button("🗑️ Svuota Schedina", use_container_width=True):
+            st.session_state.schedina_selezioni = []
+            st.rerun()
+    else:
+        st.caption("Nessuna giocata aggiunta.")
+
 # Caricamento dati
 df_all = carica_dati()
 data_max = df_all['Data_dt'].max()
@@ -1219,7 +1254,7 @@ st.caption(f"Database storico: {len(df_all)} partite | Ultimo risultato registra
 sezione_prossime, sezione_singola, sezione_verifica = st.tabs(["📅 Prossime Partite Serie A (Automatico)", "🔍 Confronto Dettagliato 2 Squadre", "📈 Verifica Tip Passati"])
 
 prossime_auto = scarica_prossime_partite(giorni_indietro=7, giorni_avanti=14)
-partite_combinate = list(prossime_auto)
+partite_combinate = list(prossime_auto) + list(st.session_state.match_manuali_extra)
 partite_giocate_recenti = [p for p in prossime_auto if p.get('Stato_raw') == 'post']
 
 squadre_recenti = sorted(df_all[df_all['Stagione'].isin(['2024-2025', '2025-2026', '2026-2027'])]['Squadra_Casa'].unique().tolist())
@@ -1229,32 +1264,108 @@ lista_scelta = squadre_recenti + [s for s in tutte_squadre if s not in squadre_r
 with sezione_prossime:
     st.subheader("🗓️ Partite della Giornata & Prossimi Turni")
     if partite_combinate:
+        stati_disp = ["Tutti gli stati"] + sorted({m.get("Stato", "⏳ In programma") for m in partite_combinate})
+        squadre_disp = ["Tutte le squadre"] + sorted({m["Casa"] for m in partite_combinate} | {m["Trasferta"] for m in partite_combinate})
+
+        tendina_vista = st.selectbox(
+            "📋 Tendina vista / filtro rapido",
+            [
+                "Tutte le colonne (Completa)",
+                "Solo Esito 1X2 & Gol",
+                "Solo Statistiche (Tiri, Angoli, Amm., Falli)",
+                "Solo Bet Builder & Tip"
+            ]
+        )
+        col_pf1, col_pf2 = st.columns(2)
+        with col_pf1:
+            filtro_stato = st.selectbox("📌 Filtra per stato", stati_disp)
+        with col_pf2:
+            filtro_sq = st.selectbox("🏟️ Filtra per squadra", squadre_disp)
+
+        partite_filtrate = [
+            m for m in partite_combinate
+            if (filtro_stato == "Tutti gli stati" or m.get("Stato", "⏳ In programma") == filtro_stato)
+            and (filtro_sq == "Tutte le squadre" or m["Casa"] == filtro_sq or m["Trasferta"] == filtro_sq)
+        ]
+
         righe_tab = []
-        for m in partite_combinate:
+        for m in partite_filtrate:
             res = analizza_match(df_tiri, m['Casa'], m['Trasferta'], min_prob_bb=min_prob_bb)
-            righe_tab.append({
+            riga = {
                 "Stato": m.get('Stato', '⏳ In programma'),
                 "Data": m['Data'],
                 "Ora": m['Ora'],
                 "Casa": m['Casa'],
                 "Trasferta": m['Trasferta'],
-                "1 (%)": f"{res['p1']:.1f}%",
-                "X (%)": f"{res['px']:.1f}%",
-                "2 (%)": f"{res['p2']:.1f}%",
-                "Over 2.5": f"{res['p_over25']:.1f}%",
-                "Gol/Gol": f"{res['p_gg']:.1f}%",
-                "Tiri Attesi": f"{res['tiri_c']:.1f} - {res['tiri_t']:.1f}",
-                "Tiri Porta": f"{res['porta_c']:.1f} - {res['porta_t']:.1f}",
-                "Amm. Attese": f"{res['amm_c']:.1f} - {res['amm_t']:.1f}",
-                "Falli Attesi": f"{res['falli_c']:.1f} - {res['falli_t']:.1f}",
-                "Bet Builder (2 Giocate)": (" + ".join([f"{l['label']} ({l['prob']:.0f}%)" for l in res['bet_builder']['legs']]) + f" [Comb: {res['bet_builder']['prob_combinata']:.0f}%]") if len(res['bet_builder']['legs']) >= 2 else f"Nessuna doppia >= {min_prob_bb}%",
-                "Tip Consigliati": " | ".join(res['tips'])
-            })
+            }
+            if tendina_vista == "Solo Esito 1X2 & Gol":
+                riga.update({
+                    "1 (%)": f"{res['p1']:.1f}%",
+                    "X (%)": f"{res['px']:.1f}%",
+                    "2 (%)": f"{res['p2']:.1f}%",
+                    "Over 2.5": f"{res['p_over25']:.1f}%",
+                    "Gol/Gol": f"{res['p_gg']:.1f}%",
+                })
+            elif tendina_vista == "Solo Statistiche (Tiri, Angoli, Amm., Falli)":
+                riga.update({
+                    "Tiri Attesi": f"{res['tiri_c']:.1f} - {res['tiri_t']:.1f}",
+                    "Tiri Porta": f"{res['porta_c']:.1f} - {res['porta_t']:.1f}",
+                    "Angoli Attesi": f"{res['angoli_c']:.1f} - {res['angoli_t']:.1f}",
+                    "Amm. Attese": f"{res['amm_c']:.1f} - {res['amm_t']:.1f}",
+                    "Falli Attesi": f"{res['falli_c']:.1f} - {res['falli_t']:.1f}",
+                })
+            elif tendina_vista == "Solo Bet Builder & Tip":
+                riga.update({
+                    "Bet Builder (2 Giocate)": (" + ".join([f"{l['label']} ({l['prob']:.0f}%)" for l in res['bet_builder']['legs']]) + f" [Comb: {res['bet_builder']['prob_combinata']:.0f}%]") if len(res['bet_builder']['legs']) >= 2 else f"Nessuna doppia >= {min_prob_bb}%",
+                    "Tip Consigliati": " | ".join(res['tips'])
+                })
+            else:
+                riga.update({
+                    "1 (%)": f"{res['p1']:.1f}%",
+                    "X (%)": f"{res['px']:.1f}%",
+                    "2 (%)": f"{res['p2']:.1f}%",
+                    "Over 2.5": f"{res['p_over25']:.1f}%",
+                    "Gol/Gol": f"{res['p_gg']:.1f}%",
+                    "Tiri Attesi": f"{res['tiri_c']:.1f} - {res['tiri_t']:.1f}",
+                    "Tiri Porta": f"{res['porta_c']:.1f} - {res['porta_t']:.1f}",
+                    "Amm. Attese": f"{res['amm_c']:.1f} - {res['amm_t']:.1f}",
+                    "Falli Attesi": f"{res['falli_c']:.1f} - {res['falli_t']:.1f}",
+                    "Bet Builder (2 Giocate)": (" + ".join([f"{l['label']} ({l['prob']:.0f}%)" for l in res['bet_builder']['legs']]) + f" [Comb: {res['bet_builder']['prob_combinata']:.0f}%]") if len(res['bet_builder']['legs']) >= 2 else f"Nessuna doppia >= {min_prob_bb}%",
+                    "Tip Consigliati": " | ".join(res['tips'])
+                })
+            righe_tab.append(riga)
+
         df_prossime = pd.DataFrame(righe_tab)
         st.dataframe(df_prossime, hide_index=True, use_container_width=True)
         st.caption("💡 Include le partite già disputate negli ultimi giorni della giornata e quelle future. Puoi selezionare qualsiasi match nella seconda scheda ('Confronto Dettagliato 2 Squadre') per vedere grafici e statistiche.")
     else:
         st.info("Nessuna partita trovata al momento nel feed automatico. Usa la seconda scheda per confrontare due squadre.")
+
+    with st.expander("➕ Aggiungi manualmente un incontro al calendario", expanded=False):
+        col_m1, col_m2, col_m3 = st.columns(3)
+        with col_m1:
+            m_casa = st.selectbox("Casa", lista_scelta, key="man_casa")
+        with col_m2:
+            m_trasf = st.selectbox("Trasferta", lista_scelta, index=min(1, len(lista_scelta)-1), key="man_trasf")
+        with col_m3:
+            m_data = st.text_input("Data (gg/mm/aaaa)", value=datetime.now().strftime("%d/%m/%Y"), key="man_data")
+        if st.button("Aggiungi Match alla Lista", key="btn_add_man"):
+            if m_casa != m_trasf:
+                st.session_state.match_manuali_extra.append({
+                    "event_id": f"man_{len(st.session_state.match_manuali_extra)+1}",
+                    "Data_dt": datetime.now(timezone.utc),
+                    "Data": m_data,
+                    "Ora": "20:45",
+                    "Casa": m_casa,
+                    "Trasferta": m_trasf,
+                    "Stato": "📌 Manuale",
+                    "Stato_raw": "pre",
+                    "Gol_Casa_live": None,
+                    "Gol_Trasferta_live": None
+                })
+                st.rerun()
+            else:
+                st.warning("Seleziona due squadre diverse.")
 
 with sezione_singola:
     default_casa = "Inter" if "Inter" in lista_scelta else lista_scelta[0]
@@ -1338,6 +1449,24 @@ with sezione_singola:
         st.info(f"Solo 1 giocata supera la soglia del **{min_prob_bb}%**: **{bb_legs[0]['label']}** ({bb_legs[0]['prob']:.1f}%). Abbassa leggermente il filtro nella barra laterale per sbloccare la seconda.")
     else:
         st.warning(f"Nessuna giocata supera la soglia minima del **{min_prob_bb}%** per questo match. Prova ad abbassare il filtro nella barra laterale.")
+
+    opzioni_match = res.get("opzioni_giocate", [])
+    if opzioni_match:
+        col_sc1, col_sc2 = st.columns([3, 1])
+        with col_sc1:
+            etichette_opz = [f"[{o['mercato']}] {o['label']} — {o['prob']:.1f}%" for o in opzioni_match]
+            scelta_idx = st.selectbox("🎟️ Tendina giocate disponibili per la schedina", range(len(etichette_opz)), format_func=lambda i: etichette_opz[i])
+        with col_sc2:
+            st.write("")
+            st.write("")
+            if st.button("➕ In Schedina", use_container_width=True):
+                sel = opzioni_match[scelta_idx]
+                st.session_state.schedina_selezioni.append({
+                    "match": f"{sq_casa} vs {sq_trasf}",
+                    "giocata": sel["label"],
+                    "prob": sel["prob"]
+                })
+                st.rerun()
 
     st.divider()
 
@@ -1442,6 +1571,15 @@ with sezione_verifica:
             st.dataframe(df_mercati, hide_index=True, use_container_width=True)
 
     if not df_ver.empty:
-        st.dataframe(df_ver, hide_index=True, use_container_width=True)
+        filtro_esito_ver = st.selectbox(
+            "🔎 Filtra righe verifica tip",
+            ["Tutte le partite", "Solo con almeno un Tip preso (✅)", "Solo senza Tip presi (❌)"]
+        )
+        df_ver_vis = df_ver.copy()
+        if filtro_esito_ver == "Solo con almeno un Tip preso (✅)":
+            df_ver_vis = df_ver_vis[df_ver_vis["Verifica Tip"].str.contains("✅", na=False)]
+        elif filtro_esito_ver == "Solo senza Tip presi (❌)":
+            df_ver_vis = df_ver_vis[~df_ver_vis["Verifica Tip"].str.contains("✅", na=False)]
+        st.dataframe(df_ver_vis, hide_index=True, use_container_width=True)
     else:
         st.info("Nessun match valido trovato per la stagione selezionata.")
